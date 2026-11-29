@@ -43,7 +43,7 @@ jobs:
           test "${TUTOP_FIREBASE_PROJECT_ID}" = tutop-beta-vicmdlb-1356585881
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           # Exact parent + one-file allowlist: read-only Android compile of the new integration HEAD. No APK upload.
-          test "$(git rev-parse HEAD^)" = '51ff7b854b66203ca5783900baf494c55484936f'
+          test "$(git rev-parse HEAD^)" = '2d821454a33f5c8ed51f53b9de07acbefa3185bf'
           changed="$(git diff --name-only HEAD^ HEAD)"
           expected='.github/workflows/tutop-connected-staging-compile.yml'
           test "$changed" = "$expected"
@@ -87,8 +87,14 @@ jobs:
           audit_fail=0
           node scripts/audit-staging-auth-client-config.mjs || audit_fail=1
           node scripts/audit-staging-auth-email-config.mjs || audit_fail=1
-          # With no expected QA signing fingerprint, this only reads live policy.
-          node scripts/audit-staging-offplay-app-check.mjs || audit_fail=1
+          # Baseline owner QA certificate fingerprint from verified HEAD1056 public provenance.
+          # Not a claim about the future APK. Failure is evidence, not permission to register.
+          if TUTOP_EXPECTED_ANDROID_CERT_SHA256='8cdc55f2178668f606ac46fc40b49ff418d80128710ba61b5064fa00d81efa79' node scripts/audit-staging-offplay-app-check.mjs; then
+            echo 'STAGING_HISTORICAL_QA_CERT_BINDING_PASS'
+          else
+            echo 'STAGING_HISTORICAL_QA_CERT_BINDING_UNVERIFIED'
+            node scripts/audit-staging-offplay-app-check.mjs || audit_fail=1
+          fi
           npm run v2:rules:prepare >/dev/null || audit_fail=1
           if test -s firebase/firestore.v2.generated.rules; then
             node --input-type=module <<'NODE' || audit_fail=1
@@ -108,6 +114,14 @@ jobs:
             if(!r.ok)throw Error('STAGING_RULES_GET_HTTP_'+r.status);
             return await r.json();
           };
+          // Read-only evidence for later separately gated staging cutover; never apply.
+          let billing='UNKNOWN';
+          try {
+            const b=await get('https://cloudbilling.googleapis.com/v1/projects/'+project+'/billingInfo');
+            if(b?.name==='projects/'+project+'/billingInfo' && typeof b.billingEnabled==='boolean')
+              billing=b.billingEnabled?'ENABLED':'DISABLED';
+          } catch { /* no access is UNKNOWN, not free tier proof */ }
+          console.log('STAGING_RULES_CUTOVER_PREFLIGHT '+JSON.stringify({billing,scope:'READ_ONLY',mutation:false}));
           const root='projects/'+project;
           const release=await get('https://firebaserules.googleapis.com/v1/'+root+'/releases/cloud.firestore');
           const name=String(release?.rulesetName||'');
@@ -126,7 +140,7 @@ jobs:
           const hash=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
           const evidence={
             status:'READ_ONLY',source_sha:process.env.GITHUB_SHA,
-            active_ruleset_found:true,active_sha256:hash(active),
+            active_ruleset_found:true,active_ruleset_id:name.slice((root+'/rulesets/').length),active_sha256:hash(active),
             generated_sha256:hash(generated),active_equals_generated:equal,
             active_email_mode:active.includes("email_password_verified_beta"),
             active_email_verified_claim_gate:active.includes("request.auth.token.email_verified == true"),
