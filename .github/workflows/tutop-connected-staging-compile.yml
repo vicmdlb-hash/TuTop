@@ -43,7 +43,7 @@ jobs:
           test "${TUTOP_FIREBASE_PROJECT_ID}" = tutop-beta-vicmdlb-1356585881
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           # Exact parent + one-file allowlist: read-only Android compile of the new integration HEAD. No APK upload.
-          test "$(git rev-parse HEAD^)" = '95f9fd2d772379d5957d508396b2f78ce2b16b85'
+          test "$(git rev-parse HEAD^)" = '8b0e61fbf767c1435698861fbfcd914602f2a512'
           changed="$(git diff --name-only HEAD^ HEAD)"
           expected='.github/workflows/tutop-connected-staging-compile.yml'
           test "$changed" = "$expected"
@@ -196,7 +196,7 @@ jobs:
             firebase@12.18.0 @firebase/rules-unit-testing@5.0.2
           git diff --exit-code -- package.json package-lock.json
           cp firebase/firestore.v2.generated.rules "$RUNNER_TEMP/TuTop-source-generated.rules"
-          trap 'cp "$RUNNER_TEMP/TuTop-source-generated.rules" firebase/firestore.v2.generated.rules; rm -f "$RUNNER_TEMP/TuTop-source-generated.rules" "$RUNNER_TEMP/TuTop-active-staging.rules" "$RUNNER_TEMP/TuTop-active-five-doc-probe.log" "$RUNNER_TEMP/TuTop-auth-status-only-preview.rules" "$RUNNER_TEMP/TuTop-auth-status-only-preview.log"' EXIT
+          trap 'cp "$RUNNER_TEMP/TuTop-source-generated.rules" firebase/firestore.v2.generated.rules; rm -f "$RUNNER_TEMP/TuTop-source-generated.rules" "$RUNNER_TEMP/TuTop-active-staging.rules" "$RUNNER_TEMP/TuTop-active-five-doc-probe.log" "$RUNNER_TEMP/TuTop-auth-status-only-preview.rules" "$RUNNER_TEMP/TuTop-auth-status-only-preview.log" "$RUNNER_TEMP/TuTop-full-active.log" "$RUNNER_TEMP/TuTop-full-preview.log" "$RUNNER_TEMP/TuTop-full-generated.log"' EXIT
           cp "$RUNNER_TEMP/TuTop-active-staging.rules" firebase/firestore.v2.generated.rules
           # Full existing synthetic verified-identity and auth_status fixture suites.
           # Never call Firebase Auth, use actual user accounts or deploy Rules.
@@ -339,6 +339,284 @@ jobs:
           else
             echo "::error::STAGING_ACTIVE_FIVE_DOC_BOOTSTRAP_FAIL_OR_EMULATOR_ERROR (no live write)"
           fi
+          # Full three-way differential against the same 137 synthetic cases as official CI.
+          # Never use real accounts or publish active Rules, logs, or APKs.
+          full_suite() {
+            local rules="$1" log="$2"
+            cp "$rules" firebase/firestore.v2.generated.rules || return 125
+            npx --yes firebase-tools@15.29.0 emulators:exec \
+              --only firestore,storage --config firebase.v2.json \
+              --project demo-tutop-post120-rules \
+              "node --test --test-concurrency=1 tests/firestore.v2.rules.test.mjs tests/firestore.v2.atomic.test.mjs tests/firestore.v2.acceptance-atomic.test.mjs tests/firestore.v2.auth-status.test.mjs tests/firestore.v2.reputation-trust.test.mjs tests/firestore.v2.governance.test.mjs tests/firestore.v2.runtime-services.test.mjs tests/firestore.v2.account-operations.test.mjs tests/firestore.v2.notification-receipts.test.mjs tests/firestore.v2.transaction-lock.test.mjs tests/firestore.v2.unread-aggregation.test.mjs tests/firestore.v2.review-strike-aggregation.test.mjs tests/firestore.v2.favorite-membership.test.mjs tests/firestore.v2.post106-verified-identity.test.mjs tests/firestore.v2.private-admin-reads.test.mjs tests/firestore.v2.guardian-authority.test.mjs tests/firestore.v2.publication-profile-coupling.test.mjs tests/firestore.v2.seller-follows.test.mjs tests/firestore.v2.user-blocks.test.mjs tests/storage.rules.test.mjs" > "$log" 2>&1
+          }
+          set +e
+          full_suite "$RUNNER_TEMP/TuTop-active-staging.rules" "$RUNNER_TEMP/TuTop-full-active.log"
+          active_full_rc=$?
+          full_suite "$RUNNER_TEMP/TuTop-auth-status-only-preview.rules" "$RUNNER_TEMP/TuTop-full-preview.log"
+          preview_full_rc=$?
+          full_suite "$RUNNER_TEMP/TuTop-source-generated.rules" "$RUNNER_TEMP/TuTop-full-generated.log"
+          generated_full_rc=$?
+          set -e
+          cp "$RUNNER_TEMP/TuTop-source-generated.rules" firebase/firestore.v2.generated.rules
+          ACTIVE_FULL_RC="$active_full_rc" PREVIEW_FULL_RC="$preview_full_rc" GENERATED_FULL_RC="$generated_full_rc" node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          function parseFullTap(raw,rc){
+            const counts={};
+            for(const k of ['tests','pass','fail','cancelled','skipped','todo']){
+              const hits=[...raw.matchAll(new RegExp('^# '+k+' ([0-9]+)\\r?
+          # 20 changed Rules sections. Preserve the original fail-closed gate.
+          echo "::error::STAGING_RULES_SOURCE_DEPLOY_DRIFT: Android build blocked pending scoped review"
+          exit 42
+      - name: Export masked Firebase client bundle environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const v=JSON.parse(fs.readFileSync('.tutop-staging-web-config.json','utf8'));
+          const id='tutop-beta-vicmdlb-1356585881';
+          if(v.projectId!==id||!v.apiKey||!v.appId) throw Error('STAGING_WEB_CONFIG_INVALID');
+          for(const secret of [v.apiKey,v.appId]) process.stdout.write('::add-mask::'+secret+'\n');
+          const rows=[
+            ['VITE_FIREBASE_API_KEY',v.apiKey],['VITE_FIREBASE_APP_ID',v.appId],
+            ['VITE_FIREBASE_AUTH_DOMAIN',v.authDomain],['VITE_FIREBASE_PROJECT_ID',v.projectId],
+            ['VITE_FIREBASE_STORAGE_BUCKET',v.storageBucket],['VITE_TUTOP_APP_VERSION','0.9.2-beta.0'],
+          ];
+          fs.appendFileSync(process.env.GITHUB_ENV,rows.map(([k,val])=>k+'='+val).join('\n')+'\n');
+          NODE
+      - name: Build connected Firebase app web code
+        run: npm run build
+      - name: Install pinned ephemeral Capacitor and sharp
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --package-lock=false --no-audit --no-fund --include=optional \
+            @capacitor/core@8.5.1 @capacitor/android@8.5.1 \
+            @capacitor/geolocation@8.2.2 @capacitor/camera@8.2.4 \
+            @capacitor/filesystem@8.1.0 @capacitor-firebase/messaging@8.5.1 \
+            @capacitor-firebase/app-check@8.5.0 firebase@12.18.0 \
+            @capacitor/cli@8.5.1 @capacitor/assets@3.0.5 sharp@0.34.5
+          node -e "const s=require('sharp');if (!s.versions?.sharp) process.exit(3)"
+          git diff --exit-code -- package.json package-lock.json
+      - name: Generate Firebase-connected Android native project
+        run: npm run android:bootstrap
+      - name: Pin staging Android beta version before compiling
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/configure-android-beta-version.mjs
+          grep -q 'versionCode 90200' android/app/build.gradle
+          grep -q 'versionName "0.9.2-beta.0"' android/app/build.gradle
+      - name: Validate scoped FCM merger rule before Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq '<service android:name="com.google.firebase.messaging.FirebaseMessagingService" tools:node="remove" tools:ignore="MissingClass" />' android/app/src/main/AndroidManifest.xml
+          echo "FCM merger lint marker is narrowly scoped; merged APK will be audited after Gradle"
+      - name: Prove staging package and native Firebase linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s android/app/google-services.json
+          grep -q 'tutop-beta-vicmdlb-1356585881' android/app/google-services.json
+          ! grep -q 'tutop-3a4f7' android/app/google-services.json
+          node scripts/verify-android-native-plugin-bundle.mjs
+      - name: Compile connected Android debug APK without publishing
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - name: Verify connected APK identity without publishing bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q "package: name='mx.tutop.app' versionCode='90200' versionName='0.9.2-beta.0'"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify "$apk"
+          # Google/Android's read-only packaging preflight for 16 KiB pages.
+          # ZIP alignment alone does not prove native ELF segment alignment or physical QA.
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$apk" | tail -n 3
+          # Verify native ELF PT_LOAD alignment separately from APK ZIP alignment.
+          python3 - "$apk" <<'PY'
+          import pathlib
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              libs = [n for n in archive.namelist()
+                      if n.startswith('lib/') and n.endswith('.so')]
+              for name in libs:
+                  with tempfile.TemporaryDirectory() as folder:
+                      lib = pathlib.Path(folder) / 'library.so'
+                      lib.write_bytes(archive.read(name))
+                      result = subprocess.run(['readelf', '-lW', str(lib)],
+                                              check=True, capture_output=True, text=True)
+                      loads = [line.split() for line in result.stdout.splitlines()
+                               if line.strip().startswith('LOAD ')]
+                      if not loads:
+                          raise SystemExit(f'ELF_LOAD_MISSING: {name}')
+                      aligns = [int(columns[-1], 16) for columns in loads]
+                      if any(alignment < 16384 for alignment in aligns):
+                          raise SystemExit(f'ELF_16K_ALIGNMENT_FAIL: {name}; alignments={aligns}')
+              if libs:
+                  print(f'ELF_16K_ALIGNMENT_PASS: {len(libs)} shared libraries')
+              else:
+                  print('ELF_LIBRARIES_ABSENT: no PT_LOAD libraries to audit')
+          PY
+          # Inspect the final merged APK manifest, not only source AndroidManifest.xml.
+          # No install, Firebase write, notification registration or permission grant occurs.
+          python3 - "$apk" "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          apk, aapt = sys.argv[1:3]
+          def inspect(*args):
+              return subprocess.run([aapt, 'dump', *args, apk] if args[0] != 'xmltree'
+                                    else [aapt, 'dump', 'xmltree', apk, 'AndroidManifest.xml'],
+                                    capture_output=True, text=True, check=True).stdout
+
+          permissions = inspect('permissions')
+          declared = set(re.findall(r"uses-permission(?:-sdk-23)?: name='([^']+)'", permissions))
+          required = {
+              'android.permission.ACCESS_COARSE_LOCATION',
+              'android.permission.POST_NOTIFICATIONS',
+              'android.permission.RECORD_AUDIO',
+          }
+          forbidden = {
+              'android.permission.ACCESS_FINE_LOCATION',
+              'android.permission.ACCESS_BACKGROUND_LOCATION',
+              'android.permission.CAMERA',
+              'android.permission.READ_EXTERNAL_STORAGE',
+              'android.permission.WRITE_EXTERNAL_STORAGE',
+              # Children/unknown-age release must not silently inherit ad identifiers.
+              'com.google.android.gms.permission.AD_ID',
+              'android.permission.ACCESS_ADSERVICES_AD_ID',
+              'android.permission.ACCESS_ADSERVICES_ATTRIBUTION',
+              'android.permission.ACCESS_ADSERVICES_TOPICS',
+          }
+          missing = sorted(required - declared)
+          prohibited = sorted(forbidden & declared)
+          if missing or prohibited:
+              raise SystemExit(f'APK_PERMISSION_FAIL missing={missing} forbidden={prohibited}')
+          manifest = inspect('xmltree')
+          # aapt xmltree shows both value and (Raw: value) on one attribute line.
+          # Count android:name attribute nodes, not duplicated textual occurrences.
+          lines = manifest.splitlines()
+          fcm_events = sum(
+              1 for line in lines
+              if 'A: android:name' in line and 'com.google.firebase.MESSAGING_EVENT' in line
+          )
+          handlers = []
+          for index, line in enumerate(lines):
+              if not re.match(r'^\s*E: service(?:\s|$)', line):
+                  continue
+              depth = len(line) - len(line.lstrip())
+              children = []
+              for child in lines[index + 1:]:
+                  if not child.strip():
+                      continue
+                  if len(child) - len(child.lstrip()) <= depth:
+                      break
+                  children.append(child)
+              if not any('com.google.firebase.MESSAGING_EVENT' in child for child in children):
+                  continue
+              service_attr = next((child for child in children
+                                   if 'A: android:name' in child), '')
+              class_name = re.search(r'=\s*"([^"]+)"', service_attr)
+              handlers.append(class_name.group(1) if class_name else 'unidentified-service')
+          print('APK_FCM_MERGED_SERVICE_DIAGNOSTIC: action_occurrences='
+                + str(fcm_events) + ' service_count=' + str(len(handlers))
+                + ' classes=' + ','.join(handlers))
+          # Only the Capacitor handler is authoritative for native callback delivery.
+          if handlers != ['io.capawesome.capacitorjs.plugins.firebase.messaging.MessagingService']:
+              raise SystemExit('APK_FCM_CAPACITOR_HANDLER_REQUIRED')
+          if len(handlers) != 1 or fcm_events != 1:
+              raise SystemExit('APK_FCM_SERVICE_NOT_UNIQUE')
+          print(f'APK_MANIFEST_PERMISSION_PASS: {len(required)} required, {len(forbidden)} forbidden absent')
+          print('APK_FCM_SERVICE_PASS: exactly one MESSAGING_EVENT in merged manifest')
+          PY
+          # Log a reproducible, non-distributable provenance record.
+          # The APK bytes remain ephemeral; only identifiers/hashes are recorded.
+          package_identity="$("$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$apk" | grep -m1 '^package:')"
+          signer_digest="$("$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -m1 'Signer #1 certificate SHA-256 digest:')"
+          cert_sha256="${signer_digest##*: }"
+          [[ "$cert_sha256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'STOP_INVALID_SIGNER_DIGEST'; exit 2; }
+          # Only the fingerprint is transferred to a later GET-only audit, never a keystore.
+          printf 'TUTOP_EXPECTED_ANDROID_CERT_SHA256=%s\n' "$cert_sha256" >> "$GITHUB_ENV"
+          apk_sha256="$(sha256sum "$apk" | cut -d ' ' -f1)"
+          printf 'SOURCE_SHA=%s\n' "$GITHUB_SHA"
+          printf 'APK_SHA256=%s\n' "$apk_sha256"
+          printf '%s\n' "$package_identity" "$signer_digest"
+          {
+            echo '### TuTop Android staging — CI evidence only'
+            echo "- Source SHA: \`$GITHUB_SHA\`"
+            echo "- APK SHA-256 (ephemeral debug): \`$apk_sha256\`"
+            echo "- Package and version: \`$package_identity\`"
+            echo "- Signing certificate: \`$signer_digest\`"
+            echo "- Merged FCM: one Capacitor MessagingService"
+            echo "- Native ELF alignment: all present shared libraries >=16 KiB"
+            echo "- Scope: NO upload, NO deploy, NO release, NO physical R6"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "PASS code and Android Firebase connected compile, NO publish, NO staging mutation, NO physical R6"
+      - name: Read back off-Play App Check policy for physical QA, no Firebase writes
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          TUTOP_FIREBASE_OAUTH_CLIENT_ID: ${{ secrets.FIREBASE_OAUTH_CLIENT_ID }}
+          TUTOP_FIREBASE_OAUTH_CLIENT_SECRET: ${{ secrets.FIREBASE_OAUTH_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The APK was compiled only in this ephemeral runner and is not distributed.
+          # GET-only audit exposes settings and counts, never certificates or tokens.
+          node scripts/audit-staging-offplay-app-check.mjs
+          echo "PASS current app signing policy preflight; no APK upload or release"
+
+      - name: Always remove temporary Firebase client configs
+        if: always()
+        shell: bash
+        run: |
+          rm -f .tutop-staging-web-config.json .tutop-staging-google-services.json android/app/google-services.json
+,'gm'))];
+              if(hits.length!==1)return {complete:false,reason:'TAP_SUMMARY_AMBIGUOUS'};
+              counts[k]=Number(hits[0][1]);
+            }
+            const rows=[...raw.matchAll(/^(not )?ok ([0-9]+) - ([^\r\n]+)\r?$/gm)];
+            const outcomes=new Map();
+            for(const m of rows){
+              if(outcomes.has(m[3])||Number(m[2])!==outcomes.size+1||/# (?:SKIP|TODO)\b/i.test(m[3]))
+                return {complete:false,reason:'TAP_CASE_IDENTITY_AMBIGUOUS'};
+              outcomes.set(m[3],m[1]?'FAIL':'PASS');
+            }
+            const failed=[...outcomes.values()].filter(x=>x==='FAIL').length;
+            if(counts.tests!==137||rows.length!==137||counts.fail!==failed||counts.pass!==137-failed||
+               counts.cancelled!==0||counts.skipped!==0||counts.todo!==0||!Number.isInteger(rc)||((rc===0)!==(failed===0)))
+              return {complete:false,reason:'TAP_COUNT_OR_EXIT_MISMATCH',counts};
+            return {complete:true,counts,outcomes};
+          }
+          function compareFullTap(active,preview,desired){
+            if(!active.complete||!preview.complete||!desired.complete||desired.counts.fail!==0)
+              return {complete:false,reason:'BASELINE_OR_HARNESS_UNVERIFIED'};
+            const names=[...desired.outcomes.keys()];
+            if(names.some(n=>!active.outcomes.has(n)||!preview.outcomes.has(n)))
+              return {complete:false,reason:'TAP_CASE_SET_MISMATCH'};
+            const improved=names.filter(n=>active.outcomes.get(n)==='FAIL'&&preview.outcomes.get(n)==='PASS');
+            const regressed=names.filter(n=>active.outcomes.get(n)==='PASS'&&preview.outcomes.get(n)==='FAIL');
+            const remaining=names.filter(n=>preview.outcomes.get(n)==='FAIL');
+            return {complete:true,active:active.counts,auth_status_preview:preview.counts,generated:desired.counts,
+              improved:improved.length,regressed:regressed.length,remaining:remaining.length,
+              remaining_public_test_names:remaining,regressed_public_test_names:regressed,
+              scope:'SYNTHETIC_EMULATORS_ONLY',mutation:false};
+          }
+          const root=process.env.RUNNER_TEMP;
+          const load=(name,rc)=>parseFullTap(fs.readFileSync(root+'/TuTop-full-'+name+'.log','utf8'),Number(rc));
+          const result=compareFullTap(load('active',process.env.ACTIVE_FULL_RC),load('preview',process.env.PREVIEW_FULL_RC),load('generated',process.env.GENERATED_FULL_RC));
+          console.log('STAGING_FULL_RULES_DIFFERENTIAL_RESULT '+JSON.stringify(result));
+          if(!result.complete)throw Error('STAGING_FULL_RULES_DIFFERENTIAL_INCOMPLETE');
+          NODE
           # Even a passing bootstrap does not establish equality for the other
           # 20 changed Rules sections. Preserve the original fail-closed gate.
           echo "::error::STAGING_RULES_SOURCE_DEPLOY_DRIFT: Android build blocked pending scoped review"
