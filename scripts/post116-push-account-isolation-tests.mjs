@@ -563,3 +563,32 @@ for(const scenario of ['normal','switch-before-retire','switch-during-retire','s
 assert.equal((native.match(/queueNativePushOperation\(/g)||[]).length,4,'all four remaining native get/delete operations must use shared queue');
 assert(!signoutSource.includes('messaging.getToken('),'signout must not mint or obtain a native token');
 console.log('PASS synthetic native FCM queue and sign-out owner fences (7 sign-out cases)');
+
+
+// R306: preserve sub-millisecond Firestore ordering and true ties.
+{
+  const row = (id, owner_uid, stamp, active = true) => ({
+    id, owner_uid, token: 'synthetic-precision', active, created_at: stamp, updated_at: stamp,
+  });
+  const old = '2026-11-28T12:00:00.123000001Z';
+  const recent = '2026-11-28T12:00:00.123999999Z';
+  const a = row('a-old', 'A', old);
+  const b = row('z-new', 'A', recent);
+  const c = row('z-new', 'B', recent);
+  const cases = [
+    ['same owner precision', [a,b], ['z-new'], ['a-old']],
+    ['cross owner precision', [a,c], ['z-new'], ['a-old']],
+    ['newer revoked', [a,{...b,active:false}], [], ['a-old']],
+    ['true cross owner tie', [a,row('z-new','B',old)], [], []],
+    ['equivalent fraction tie', [row('a-old','A','2026-11-28T12:00:00.123Z'),row('z-new','B','2026-11-28T12:00:00.123000000Z')], [], []],
+    ['same owner true tie', [a,row('z-new','A',old)], ['a-old'], ['z-new']],
+    ['invalid calendar', [a,row('z-new','A','2026-02-30T12:00:00.123Z')], [], []],
+    ['reverse order', [b,a], ['z-new'], ['a-old']],
+    ['adjacent milliseconds', [a,row('z-new','A','2026-11-28T12:00:00.124Z')], ['z-new'], ['a-old']],
+  ];
+  for (const [name, rows, winner, stale] of cases) {
+    assert.deepEqual(currentTokenOwnerRecords(rows).map(x=>x.id), winner, name+' winner');
+    assert.deepEqual(supersededActiveTokenRecords(rows).map(x=>x.id), stale, name+' cleanup');
+  }
+  console.log('PASS exact nanosecond FCM owner ordering (9 cases)');
+}

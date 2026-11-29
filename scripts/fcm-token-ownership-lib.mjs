@@ -3,11 +3,14 @@ function asTime(value) {
   // Firestore JSON must supply a canonical UTC ISO timestamp. Never coerce
   // arbitrary objects/numbers or accept Date.parse's silent date rollover.
   if (typeof value !== 'string'
-    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)) return 0;
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)) return 0n;
   const n = Date.parse(value);
   if (!Number.isFinite(n) || new Date(n).toISOString().slice(0, 19) !== value.slice(0, 19))
-    return 0;
-  return n;
+    return 0n;
+  // Date.parse truncates fractional seconds to milliseconds. Preserve the
+  // remaining six digits to distinguish Firestore timestamps exactly.
+  const fractional = (value.match(/\.(\d{1,9})Z$/)?.[1] || '').padEnd(9, '0');
+  return BigInt(n) * 1000000n + BigInt(fractional.slice(3));
 }
 
 // Firestore CAS and outbound claim times must be canonical UTC timestamps.
@@ -22,13 +25,15 @@ function tokenKey(target = {}) {
 }
 
 function recordTime(target = {}) {
-  return Math.max(asTime(target.updated_at), asTime(target.created_at));
+  const updated = asTime(target.updated_at);
+  const created = asTime(target.created_at);
+  return updated > created ? updated : created;
 }
 
 function trustedOwnerRow(row, token) {
   if (!row || typeof row !== 'object' || Array.isArray(row)
     || typeof row.token !== 'string' || row.token !== token
-    || !Number.isFinite(recordTime(row)) || recordTime(row) <= 0
+    || recordTime(row) <= 0n
     || typeof row.active !== 'boolean'
     || typeof row.owner_uid !== 'string' || !row.owner_uid.trim()
     || row.owner_uid.trim() !== row.owner_uid
@@ -62,8 +67,8 @@ export function currentTokenOwnerRecords(records = []) {
     // current. Refuse selection and auto-cleanup instead of reviving that row.
     if (list.some(row => !trustedOwnerRow(row, token))) continue;
     const ranked = [...list].sort((a, b) => {
-      const byTime = recordTime(b) - recordTime(a);
-      if (byTime) return byTime;
+      const aTime = recordTime(a), bTime = recordTime(b);
+      if (aTime !== bTime) return aTime < bTime ? 1 : -1;
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
     const newestTime = recordTime(ranked[0]);
@@ -112,8 +117,8 @@ export function supersededActiveTokenRecords(records = []) {
     // current. Refuse selection and auto-cleanup instead of reviving that row.
     if (list.some(row => !trustedOwnerRow(row, token))) continue;
     const ranked = [...list].sort((a, b) => {
-      const byTime = recordTime(b) - recordTime(a);
-      if (byTime) return byTime;
+      const aTime = recordTime(a), bTime = recordTime(b);
+      if (aTime !== bTime) return aTime < bTime ? 1 : -1;
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
     const newestTime = recordTime(ranked[0]);
