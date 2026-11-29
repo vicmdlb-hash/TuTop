@@ -305,6 +305,53 @@ test('isolated bilateral user-block probe denies a block from seller to buyer', 
   await assertFails(setDoc(doc(db, 'guardian_user_block_probe/buyer'), { signal: true }));
 });
 
+// Differential control: exercise the exact offer link helper independently
+// of the atomic offer/rate-limit batch. A lock must deny even when the
+// listing's availability field remains absent (stale listing state).
+test('isolated exact offer link probe denies a lock and recovers after removal', async () => {
+  await seed('adult', 'adult');
+  await seedChat({ vetted: true });
+  const path = 'guardian_offer_link_probe/buyer';
+  const lockPath = 'listing_reservation_locks/listing';
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), path), {
+      listing_id: 'listing', chat_id: 'chat-buyer-listing',
+      buyer_id: 'buyer', seller_id: 'seller',
+    });
+  });
+  const db = verifiedContext(env, 'buyer').firestore();
+  await assertSucceeds(getDoc(doc(db, path)));
+  await assertFails(getDoc(doc(verifiedContext(env, 'seller').firestore(), path)));
+  await assertFails(setDoc(doc(db, path), { signal: true }));
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), lockPath), {
+      listing_id: 'listing', transaction_id: 'tx-fixture',
+      buyer_id: 'buyer', seller_id: 'seller', created_at: now(), updated_at: now(),
+    });
+  });
+  await assertFails(getDoc(doc(db, path)));
+  await env.withSecurityRulesDisabled(async ctx => deleteDoc(doc(ctx.firestore(), lockPath)));
+  await assertSucceeds(getDoc(doc(db, path)));
+});
+
+// The real atomic offer must also deny while locked and succeed after
+// removing only the synthetic lock, preserving all other gate conditions.
+test('guardian-authorized offer denies stale listing lock and recovers when unlocked', async () => {
+  await seed('teen_13_17', 'adult', grant(['make_offer']));
+  await seedChat({ vetted: true });
+  const lockPath = 'listing_reservation_locks/listing';
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), lockPath), {
+      listing_id: 'listing', transaction_id: 'tx-fixture',
+      buyer_id: 'buyer', seller_id: 'seller', created_at: now(), updated_at: now(),
+    });
+  });
+  const db = verifiedContext(env, 'buyer').firestore();
+  await assertFails(createOffer(db));
+  await env.withSecurityRulesDisabled(async ctx => deleteDoc(doc(ctx.firestore(), lockPath)));
+  await assertSucceeds(createOffer(db));
+});
+
 // A comparison probe for the SAME offer_create counter rules, without age,
 // guardian, listing, chat or block evaluation. The regular full offer tests
 // remain mandatory and must still fail if the composite operation is denied.

@@ -411,6 +411,12 @@ rules = rules.replace(catchAll, `    match /guardian_demo_probe/{uid} {
       allow create: if owner(uid) && usersUnblocked(uid, 'seller');
       allow read, update, delete: if false;
     }
+    // DEMO-ONLY read probe of the exact composite listing/chat/lock predicate.
+    // No client writes, no list, no real marketplace authorization.
+    match /guardian_offer_link_probe/{uid} {
+      allow get: if owner(uid) && guardianOfferLinksValid(resource.data);
+      allow list, create, update, delete: if false;
+    }
     // DEMO-ONLY positive/negative control for the EXACT atomic offer counter.
     // Uses the unchanged offerRateLimitConsumed() helper from V2; this probe
     // never authorizes real offers or deployable security rules.
