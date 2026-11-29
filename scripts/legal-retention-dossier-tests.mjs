@@ -26,3 +26,12 @@ assert.match(privacyDraft, /la aplicación sea apta para menores ni autoriza su 
 console.log('PASS all-ages owner decision remains explicit while minors and legal/Play release stay gated');
 
 console.log('Legal retention dossier contract: PASS');
+
+// R310: keep the existing all-ages product decision consistent across legal drafts.
+const termsDraft = fs.readFileSync('public/terms.html', 'utf8');
+assert.match(termsDraft, /La audiencia prevista incluye todas las edades, también menores de 13 años/);
+assert.match(termsDraft, /Esto no autoriza el acceso real de menores/);
+assert.match(termsDraft, /Una beta restringida a adultos requeriría una nueva decisión explícita del propietario/);
+assert.match(termsDraft, /no sustituye términos legales finales/);
+assert.doesNotMatch(termsDraft, /o fuera del alcance de una primera versión restringida a adultos/);
+console.log('PASS community terms preserve all-ages product decision and legal/minor release gates');
