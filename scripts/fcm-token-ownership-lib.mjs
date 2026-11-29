@@ -207,6 +207,11 @@ export function assertCompleteFcmInventory(rows, maxDocuments, collectionId) {
       || !row.document.name.includes('/documents/' + collectionId + '/'))) {
     throw new Error('FCM_QUERY_INVENTORY_INVALID');
   }
+  // A top-level runQuery returns each document at most once. Repeated names
+  // can hide omitted history or disagree about owner/version; do not dedupe
+  // and then treat an inconsistent inventory as a complete send authority.
+  if (new Set(docs.map(row => row.document.name)).size !== docs.length)
+    throw new Error('FCM_QUERY_INVENTORY_INVALID');
   if (docs.length >= maxDocuments) throw new Error('FCM_QUERY_INCOMPLETE_DENIED');
   return docs;
 }

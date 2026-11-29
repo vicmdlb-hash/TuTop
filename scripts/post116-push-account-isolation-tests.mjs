@@ -387,6 +387,13 @@ for (const invalidLimit of [0, -1, 501, NaN, 1.5, '300']) {
 }
 assert.throws(() => assertCompleteFcmInventory([row('wrong', 'favorites')], 300, 'device_tokens'), /FCM_QUERY_INVENTORY_INVALID/);
 assert.throws(() => assertCompleteFcmInventory([row('a')], 300, 'invalid_collection'), /FCM_QUERY_INVENTORY_INVALID/);
+for (const collection of ['device_tokens','notification_outbox']) {
+  const repeated = row('same', collection);
+  assert.throws(() => assertCompleteFcmInventory([repeated, repeated], 300, collection), /FCM_QUERY_INVENTORY_INVALID/);
+  assert.throws(() => assertCompleteFcmInventory([repeated, { ...repeated, document: { ...repeated.document, fields: { active: { booleanValue: false } } } }], 300, collection), /FCM_QUERY_INVENTORY_INVALID/);
+  assert.equal(assertCompleteFcmInventory([row('one', collection), row('two', collection)], 300, collection).length, 2);
+}
+console.log('PASS FCM inventory rejects repeated document identity, including conflicting snapshots');
 const updateTime = '2026-10-25T22:20:00.123456Z';
 assert.deepEqual(fcmTokenCleanupPrecondition({ _document_update_time: updateTime }), { updateTime });
 for (const invalidTimestamp of [undefined, '', 123, 'not-a-date', '2026-02-31T01:00:00Z', '2026-10-25T22:20:00']) {
