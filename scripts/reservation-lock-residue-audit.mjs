@@ -70,6 +70,32 @@ export function classifyReservationLockResidue(lock, transaction, listing) {
   return { severity: 'critical', reason: `unknown_transaction_status_${status || 'missing'}` };
 }
 
+export async function requestReservationAudit(fetcher, token, url, options = {}, allowStatuses = []) {
+  let response;
+  try {
+    response = await fetcher(url, {
+      ...options,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
+    });
+  } catch {
+    throw Error('RESERVATION_AUDIT_TRANSPORT_FAILED');
+  }
+  const status = response?.status;
+  if (!Number.isInteger(status) || status < 100 || status > 599)
+    throw Error('RESERVATION_AUDIT_HTTP_STATUS_INVALID');
+  if (!response.ok) {
+    if (allowStatuses.includes(status)) return { status, data: null };
+    throw Error('RESERVATION_AUDIT_HTTP_' + status);
+  }
+  let body;
+  try { body = await response.text(); }
+  catch { throw Error('RESERVATION_AUDIT_RESPONSE_READ_FAILED'); }
+  let data;
+  try { data = JSON.parse(body); }
+  catch { throw Error('RESERVATION_AUDIT_RESPONSE_JSON_INVALID'); }
+  return { status, data };
+}
+
 async function main() {
   const projectId = String(process.env.TUTOP_FIREBASE_PROJECT_ID || '').trim();
   const limit = Number(process.env.TUTOP_RESERVATION_LOCK_AUDIT_LIMIT ?? 300);
@@ -80,15 +106,7 @@ async function main() {
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 
   async function request(url, options = {}, allowStatuses = []) {
-    const response = await fetch(url, {
-      ...options,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
-    });
-    const text = await response.text();
-    let data = null;
-    if (text) { try { data = JSON.parse(text); } catch { data = { raw: text }; } }
-    if (!response.ok && !allowStatuses.includes(response.status)) throw new Error(`${response.status} ${text.slice(0, 600)}`);
-    return { status: response.status, data };
+    return requestReservationAudit(fetch, token, url, options, allowStatuses);
   }
 
   async function queryLocks() {

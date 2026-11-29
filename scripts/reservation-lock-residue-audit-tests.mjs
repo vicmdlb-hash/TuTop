@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { classifyReservationLockResidue, collectReservationAuditLocks } from './reservation-lock-residue-audit.mjs';
+import { classifyReservationLockResidue, collectReservationAuditLocks, requestReservationAudit } from './reservation-lock-residue-audit.mjs';
 
 const lock = { id: 'listing-1', transaction_id: 'tx-1', listing_id: 'listing-1' };
 const activeTx = { id: 'tx-1', listing_id: 'listing-1', status: 'reserved' };
@@ -84,3 +84,31 @@ for (const pageSize of [0,501,1.5,NaN]) await assert.rejects(()=>collectReservat
 await assert.rejects(()=>collectReservationAuditLocks(async()=>empty,{projectId,maxPages:11}),/BUDGET_INVALID/);
 assert.match(source,/assertAdminDocumentResponse\(result\.data,/);
 console.log('PASS reservation audit traverses bounded ordered pages and rejects incomplete/malformed inventories');
+
+const fakePrivate = 'SYNTHETIC_PRIVATE_MARKER_NOT_REAL';
+const fakeUrl = 'https://example.invalid';
+let deniedBodyReads = 0;
+const denied = status => async () => ({ok:false,status,text:async()=>{deniedBodyReads++;return fakePrivate;}});
+const expectSafeFailure = async (fetcher, code, allow = []) => {
+  await assert.rejects(() => requestReservationAudit(fetcher, 'synthetic', fakeUrl, {}, allow),
+    e => e instanceof Error && e.message === code && !String(e).includes(fakePrivate));
+};
+await expectSafeFailure(denied(403), 'RESERVATION_AUDIT_HTTP_403');
+await expectSafeFailure(denied(500), 'RESERVATION_AUDIT_HTTP_500');
+await expectSafeFailure(denied(404), 'RESERVATION_AUDIT_HTTP_404');
+assert.deepEqual(await requestReservationAudit(denied(404), 'synthetic', fakeUrl, {}, [404]), {status:404,data:null});
+assert.equal(deniedBodyReads, 0);
+await expectSafeFailure(async()=>{throw Error(fakePrivate);}, 'RESERVATION_AUDIT_TRANSPORT_FAILED');
+await expectSafeFailure(async()=>({ok:true,status:200,text:async()=>{throw Error(fakePrivate);}}), 'RESERVATION_AUDIT_RESPONSE_READ_FAILED');
+await expectSafeFailure(async()=>({ok:true,status:200,text:async()=>fakePrivate}), 'RESERVATION_AUDIT_RESPONSE_JSON_INVALID');
+await expectSafeFailure(async()=>({ok:true,status:200,text:async()=>''}), 'RESERVATION_AUDIT_RESPONSE_JSON_INVALID');
+await expectSafeFailure(async()=>({ok:false,status:fakePrivate,text:async()=>fakePrivate}), 'RESERVATION_AUDIT_HTTP_STATUS_INVALID');
+const sample = [{document:{name:'synthetic'}}];
+assert.deepEqual(await requestReservationAudit(async(url,options)=>{
+  assert.equal(url,fakeUrl);
+  assert.equal(options.headers.Authorization,'Bearer synthetic');
+  return {ok:true,status:200,text:async()=>JSON.stringify(sample)};
+},'synthetic',fakeUrl),{status:200,data:sample});
+assert.doesNotMatch(source, /text\.slice\(0, 600\)/);
+assert.match(source, /return requestReservationAudit\(fetch, token, url, options, allowStatuses\)/);
+console.log('PASS reservation audit redacts remote HTTP/transport/parse errors without weakening read-only checks');
