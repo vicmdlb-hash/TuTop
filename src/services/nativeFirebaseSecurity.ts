@@ -321,7 +321,17 @@ export async function initializeNativeFirebaseSecurity() {
 }
 
 export async function nativePushRegistrationHealth() {
+  const original = verifiedEmailBetaAuth.readSessionIdentity();
+  const witness = original?.uid && original.refreshToken
+    ? { ...original, generation: verifiedEmailBetaAuth.sessionGeneration(), epoch: pushRegistrationEpoch }
+    : null;
+  const sameProbe = () => matchesNativePushSession(witness, verifiedEmailBetaAuth.readSessionIdentity(),
+    verifiedEmailBetaAuth.sessionGeneration(), pushRegistrationEpoch, false);
+  const stale = () => ({ permission: 'unavailable' as PushPermission, tokenRegistered: false,
+    ownershipReconciliationPending: pendingPushOwnershipReset(),
+    reason: 'ownership-reconciliation-pending' as PushRegistrationReason });
   const permission = await nativePushPermission();
+  if (!sameProbe()) return stale();
   // Health probes must never silently re-enable an explicit user opt-out.
   if (nativePushOptedOut()) {
     return { permission, tokenRegistered: false,
@@ -337,6 +347,7 @@ export async function nativePushRegistrationHealth() {
     };
   }
   const ownership = await reconcilePendingPushOwnershipReset();
+  if (!sameProbe()) return stale();
   if (ownership.pending) {
     return {
       permission,
@@ -345,7 +356,9 @@ export async function nativePushRegistrationHealth() {
       reason: 'ownership-reconciliation-pending' as PushRegistrationReason,
     };
   }
-  const health = await syncGrantedPushTokenHealth();
+  if (!witness || !isCurrentPushSession(witness) || nativePushOptedOut()) return stale();
+  const health = await syncGrantedPushTokenHealth(witness);
+  if (!sameProbe() || !isCurrentPushSession(witness) || nativePushOptedOut()) return stale();
   return { permission, tokenRegistered: health.registered, ownershipReconciliationPending: false, reason: health.reason };
 }
 

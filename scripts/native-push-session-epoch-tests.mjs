@@ -245,6 +245,53 @@ assert(disable.includes('setNativePushOptOut(owner.uid, true)'), 'disable must p
 assert(disable.indexOf('setNativePushOptOut(owner.uid, true)') < disable.indexOf('pushRegistrationEpoch += 1;'));
 assert(disable.includes('if (!isSameOwner()) return false;'), 'late token cleanup must reject new owner');
 
+
+ // Health probe must stay bound to the session that initiated it, even when
+ // permission/reconciliation await native callbacks. No native or network IO.
+ {
+   const code = health.replace(/^export /, '').replace(/ as (PushPermission|PushRegistrationReason)/g, '');
+   for (const scenario of ['permission-switch','permission-rotation','reconcile-switch','reconcile-optout','registration-switch','registration-optout','registration-quarantine','initial-optout','no-session','permission-denied','reconcile-pending','normal']) {
+     let identity = scenario === 'no-session' ? null : { uid: 'synthetic-A', refreshToken: 'synthetic-session-A' };
+     let generation = 1, pending = false, optedOut = scenario === 'initial-optout';
+     const calls = [];
+     const switchOwner = () => { identity = { uid: 'synthetic-B', refreshToken: 'synthetic-session-B' }; generation++; };
+     const current = (witness) => matchesNativePushSession(witness, identity, generation, 7, pending);
+     const run = vm.runInNewContext(code + '\n nativePushRegistrationHealth', {
+       pushRegistrationEpoch: 7, matchesNativePushSession,
+       verifiedEmailBetaAuth: { readSessionIdentity: () => identity, sessionGeneration: () => generation },
+       pendingPushOwnershipReset: () => pending,
+       nativePushOptedOut: () => optedOut || !identity,
+       isCurrentPushSession: current,
+       nativePushPermission: async () => {
+         if (scenario === 'permission-switch') switchOwner();
+         if (scenario === 'permission-rotation') { identity = { ...identity, refreshToken: 'rotated' }; generation++; }
+         return scenario === 'permission-denied' ? 'denied' : 'granted';
+       },
+       reconcilePendingPushOwnershipReset: async () => {
+         if (scenario === 'reconcile-switch') switchOwner();
+         if (scenario === 'reconcile-optout') optedOut = true;
+         if (scenario === 'reconcile-pending') pending = true;
+         return { pending };
+       },
+       syncGrantedPushTokenHealth: async (witness) => {
+         if (!witness || !current(witness) || optedOut) throw Error('STALE_PROBE_REACHED_SYNC');
+         calls.push(witness.uid);
+         if (scenario === 'registration-switch') switchOwner();
+         if (scenario === 'registration-optout') optedOut = true;
+         if (scenario === 'registration-quarantine') pending = true;
+         return { registered: true, reason: 'registered' };
+       },
+     });
+     const result = await run();
+     assert.equal(result.tokenRegistered, scenario === 'normal', scenario);
+     if (['permission-switch','permission-rotation','reconcile-switch','reconcile-optout','initial-optout','no-session','permission-denied','reconcile-pending'].includes(scenario))
+       assert.equal(calls.length, 0, scenario);
+     if (scenario === 'registration-quarantine') assert.equal(result.ownershipReconciliationPending, true);
+     if (scenario === 'normal') assert.deepEqual(calls, ['synthetic-A']);
+   }
+   console.log('PASS native push health probe rejects stale session, opt-out and quarantine results');
+ }
+
  // Exercise real disable function, not just a static marker. A local delete
  // may succeed while server retirement is unknown; opt-out still persists.
  const disableCode = disable.replace(/^export /, '');

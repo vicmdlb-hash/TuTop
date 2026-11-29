@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { classifyReservationLockResidue } from './reservation-lock-residue-audit.mjs';
+import { classifyReservationLockResidue, collectReservationAuditLocks } from './reservation-lock-residue-audit.mjs';
 
 const lock = { id: 'listing-1', transaction_id: 'tx-1', listing_id: 'listing-1' };
 const activeTx = { id: 'tx-1', listing_id: 'listing-1', status: 'reserved' };
-const activeListing = { id: 'listing-1', status: 'active' };
+const activeListing = { id: 'listing-1', status: 'active', availability_status: 'reserved' };
+assert.equal(classifyReservationLockResidue({...lock,id:'listing-2'}, activeTx, activeListing).reason, 'lock_listing_identity_mismatch');
+assert.equal(classifyReservationLockResidue(lock, activeTx, {...activeListing,id:'listing-2'}).reason, 'lock_listing_identity_mismatch');
+for (const availability_status of ['available',undefined,null,'sold_out']) {
+  assert.equal(classifyReservationLockResidue(lock, activeTx, {...activeListing,availability_status}).reason, 'active_transaction_availability_inconsistent');
+}
+for (const status of ['reserved','meetup_scheduled','disputed']) {
+  assert.equal(classifyReservationLockResidue(lock, {...activeTx,status}, activeListing).severity,'expected');
+}
+assert.equal(classifyReservationLockResidue({...lock,transaction_id:'bad/path'},activeTx,activeListing).reason,'malformed_lock');
 assert.deepEqual(classifyReservationLockResidue(lock, activeTx, activeListing), { severity: 'expected', reason: 'active_transaction_lock' });
 
 assert.equal(classifyReservationLockResidue(lock, null, activeListing).reason, 'orphan_lock_missing_transaction');
@@ -33,3 +42,45 @@ console.log('PASS orphan/mismatched/missing and terminal residues fail closed');
 console.log('PASS post-maintenance auditor performs direct document verification');
 console.log('PASS residue auditor is read-only and never deletes ambiguous locks');
 console.log('Reservation lock residue audit tests: PASS');
+
+const projectId = 'tutop-beta-vicmdlb-1356585881';
+const prefix = 'projects/' + projectId + '/databases/(default)/documents/listing_reservation_locks/';
+const row = i => ({document:{name:prefix+String(i).padStart(5,'0'),fields:{}}});
+const empty = [{readTime:'2026-11-28T00:00:00Z'}];
+const docs = Array.from({length:2505},(_,i)=>row(i));
+let calls = 0;
+const inventory = await collectReservationAuditLocks(async q => {
+  calls++;
+  assert.equal(q.orderBy[0].field.fieldPath,'__name__');
+  assert.equal(q.orderBy[0].direction,'ASCENDING');
+  const after = q.startAt?.values[0].referenceValue;
+  if (after) assert.equal(q.startAt.before,false);
+  const start = after ? docs.findIndex(x=>x.document.name===after)+1 : 0;
+  return docs.slice(start,start+q.limit);
+}, {projectId,pageSize:500});
+assert.equal(inventory.length,2505);
+assert.equal(new Set(inventory.map(x=>x.name)).size,2505);
+assert.equal(calls,6);
+let fullCalls=0;
+assert.equal((await collectReservationAuditLocks(async()=>fullCalls++ ? empty : [row(0),row(1)],{projectId,pageSize:2})).length,2);
+assert.equal(fullCalls,2);
+assert.equal((await collectReservationAuditLocks(async()=>empty,{projectId})).length,0);
+for (const [rows,error] of [
+  [[],/EMPTY_ENVELOPE/],
+  [[{error:{code:13}}],/ROW_INVALID/],
+  [[{...row(0),skippedResults:1}],/SKIPPED/],
+  [[{document:{name:prefix.replace('listing_reservation_locks','users')+'fake',fields:{}}}],/PATH_INVALID/],
+  [[{document:{name:prefix+'fake',fields:[]}}],/FIELDS_INVALID/],
+  [[row(0),row(0)],/DUPLICATE/],
+  [[row(1),row(0)],/OUT_OF_ORDER/],
+  [[row(0),row(1),row(2)],/OVERFULL/],
+]) await assert.rejects(()=>collectReservationAuditLocks(async()=>rows,{projectId,pageSize:2}),error);
+await assert.rejects(()=>collectReservationAuditLocks(async()=>[row(0),row(1)],{projectId,pageSize:2}),/NOT_ADVANCING/);
+await assert.rejects(()=>collectReservationAuditLocks(async()=>[row(0),row(1)],{projectId,pageSize:2,maxPages:1}),/PAGE_LIMIT/);
+let wrongProjectCalled=false;
+await assert.rejects(()=>collectReservationAuditLocks(async()=>{wrongProjectCalled=true;return empty;},{projectId:'other'}),/SCOPE_INVALID/);
+assert.equal(wrongProjectCalled,false);
+for (const pageSize of [0,501,1.5,NaN]) await assert.rejects(()=>collectReservationAuditLocks(async()=>empty,{projectId,pageSize}),/BUDGET_INVALID/);
+await assert.rejects(()=>collectReservationAuditLocks(async()=>empty,{projectId,maxPages:11}),/BUDGET_INVALID/);
+assert.match(source,/assertAdminDocumentResponse\(result\.data,/);
+console.log('PASS reservation audit traverses bounded ordered pages and rejects incomplete/malformed inventories');
