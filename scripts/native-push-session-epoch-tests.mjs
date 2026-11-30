@@ -30,7 +30,43 @@ assert(callback.includes('const witness = currentPushSessionWitness();'));
 assert(callback.includes('syncGrantedPushTokenHealth(witness)'));
 assert(!callback.includes('registerToken(token)'),'cannot bind stale event token');
 const sync=native.slice(native.indexOf('async function syncGrantedPushTokenHealth('),native.indexOf('async function syncGrantedPushToken()'));
-assert(sync.includes('await queueNativePushOperation(() => isCurrentPushSession(witness) && !nativePushOptedOut(), () => messaging.getToken())'), 'registration must obtain token only inside the shared queue and current-owner guard');
+assert(sync.includes('await queueNativePushOperation(() => isCurrentPushSession(witness) && !nativePushOptedOut(), async () => {'), 'registration must obtain token only inside the shared queue and current-owner guard');
+assert(sync.indexOf('getNativeAppCheckToken(false)') < sync.indexOf('return messaging.getToken()'));
+assert(sync.lastIndexOf('getNativeAppCheckToken(false)') < sync.indexOf('await registerToken(token, witness)'));
+{
+  const code = sync.replace('providedWitness?: PushSessionWitness,', 'providedWitness,')
+    .replace(': Promise<{ registered: boolean; reason: PushRegistrationReason }>', '')
+    .replace(/ as PushRegistrationReason/g, '').replace('let result: any;', 'let result;');
+  for (const scenario of ['no-app-check','app-check-reject','switch-before-token','opt-out-before-token','app-check-lost-after-token','switch-before-write','normal']) {
+    let current = true, optedOut = false, checks = 0, nativeCalls = 0, writes = 0;
+    const run = vm.runInNewContext(code + '\n syncGrantedPushTokenHealth', {
+      currentPushSessionWitness: () => A,
+      isCurrentPushSession: () => current,
+      nativePushOptedOut: () => optedOut,
+      capacitorPlugin: () => ({getToken: async () => {nativeCalls++; return {token:'synthetic-fcm'};}}),
+      installMessagingListeners: async () => {},
+      nativePushPermission: async () => 'granted',
+      queueNativePushOperation: createNativePushOperationQueue(),
+      getNativeAppCheckToken: async () => {
+        checks++;
+        if (scenario === 'app-check-reject') throw Error('synthetic unavailable');
+        if (scenario === 'no-app-check' || (scenario === 'app-check-lost-after-token' && checks === 2)) return null;
+        if (scenario === 'switch-before-token' || (scenario === 'switch-before-write' && checks === 2)) current = false;
+        if (scenario === 'opt-out-before-token') optedOut = true;
+        return 'synthetic-app-check';
+      },
+      registerToken: async () => {assert(current && !optedOut);writes++;},
+      classifyPushFailure: () => 'token-registration-failed',
+    });
+    const result = await run(A);
+    assert.equal(result.registered, scenario === 'normal', scenario);
+    assert.equal(writes, scenario === 'normal' ? 1 : 0, scenario);
+    assert.equal(nativeCalls, ['app-check-lost-after-token','switch-before-write','normal'].includes(scenario) ? 1 : 0, scenario);
+    if (['no-app-check','app-check-reject','app-check-lost-after-token'].includes(scenario))
+      assert.equal(result.reason, 'push-app-check-unavailable', scenario);
+  }
+  console.log('PASS push App Check availability gate before native token and backend registration (synthetic only)');
+}
 assert(sync.includes('if (!isCurrentPushSession(witness)) return denied;'));
 assert(sync.includes('await registerToken(token, witness);'));
 assert(

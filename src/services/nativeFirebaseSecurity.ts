@@ -3,7 +3,7 @@ import { verifiedEmailBetaAuth } from './verifiedEmailBetaAuth';
 import { createNativePushOperationQueue, matchesNativePushSession, needsNativePushOwnershipReset, nativePushReconciliationStillPending, type PushSessionWitness } from '../lib/nativePushSessionGuard';
 import { isNativePushOptedOut, setNativePushOptOut } from '../lib/nativePushOptOut';
 import { createNativePushCleanupLedger } from '../lib/nativePushCleanupLedger';
-import { initializeNativeAppCheck, isNativeFirebaseRuntime } from './nativeAppCheckToken';
+import { getNativeAppCheckToken, initializeNativeAppCheck, isNativeFirebaseRuntime } from './nativeAppCheckToken';
 
 type CapacitorPlugin = Record<string, (...args: any[]) => Promise<any>>;
 type PushPermission = 'granted' | 'denied' | 'prompt' | 'prompt-with-rationale' | 'unavailable';
@@ -14,6 +14,7 @@ export type PushRegistrationReason =
   | 'ownership-reconciliation-pending'
   | 'token-empty'
   | 'firebase-config-rejected'
+  | 'push-app-check-unavailable'
   | 'network-failure'
   | 'server-registration-failed'
   | 'token-registration-failed'
@@ -242,12 +243,29 @@ async function syncGrantedPushTokenHealth(
   if (permission !== 'granted') return { registered: false, reason: 'permission-not-granted' };
   if (!isCurrentPushSession(witness)) return denied;
   let result: any;
-  try { result = await queueNativePushOperation(() => isCurrentPushSession(witness) && !nativePushOptedOut(), () => messaging.getToken()); }
-  catch (error) { return { registered: false, reason: classifyPushFailure(error) }; }
+  try {
+    result = await queueNativePushOperation(() => isCurrentPushSession(witness) && !nativePushOptedOut(), async () => {
+      // Initialization alone is not proof that this device obtained App Check.
+      // Never acquire an FCM token when App Check is unavailable.
+      const appCheck = await getNativeAppCheckToken(false).catch(() => null);
+      if (!isCurrentPushSession(witness) || nativePushOptedOut()) throw new Error('PUSH_OWNER_SESSION_CHANGED');
+      if (!appCheck) throw new Error('PUSH_APP_CHECK_UNAVAILABLE');
+      return messaging.getToken();
+    });
+  } catch (error) {
+    if (!isCurrentPushSession(witness) || nativePushOptedOut()) return denied;
+    if (error instanceof Error && error.message === 'PUSH_APP_CHECK_UNAVAILABLE')
+      return { registered: false, reason: 'push-app-check-unavailable' };
+    return { registered: false, reason: classifyPushFailure(error) };
+  }
   // A delayed getToken from account A must not register as B after logout.
   if (!isCurrentPushSession(witness)) return denied;
   const token = String(result?.token || '').trim();
   if (!token) return { registered: false, reason: 'token-empty' };
+  // The native callback may have taken long enough to lose App Check or consent.
+  const appCheck = await getNativeAppCheckToken(false).catch(() => null);
+  if (!isCurrentPushSession(witness) || nativePushOptedOut()) return denied;
+  if (!appCheck) return { registered: false, reason: 'push-app-check-unavailable' };
   try { await registerToken(token, witness); }
   catch (error) {
     const classified = classifyPushFailure(error);

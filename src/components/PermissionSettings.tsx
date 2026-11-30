@@ -36,6 +36,7 @@ function stateLabel(id: CapabilityPermission, state: PermissionState091) {
 function pushReasonCopy(reason: PushRegistrationReason | null) {
   if (reason === 'user-opted-out') return 'No hay autorización local activa para registrar push en esta cuenta. Si deseas recibir notificaciones, toca Activar push.';
   if (reason === 'preference-storage-unavailable') return 'No se pudo guardar tu preferencia de notificaciones de forma segura.';
+  if (reason === 'push-app-check-unavailable') return 'App Check no está disponible; TuTop no registrará notificaciones hasta comprobarlo.';
   if (reason === 'firebase-config-rejected') return 'Firebase rechazó la configuración nativa de esta instalación.';
   if (reason === 'network-failure') return 'No hubo conexión suficiente para registrar notificaciones.';
   if (reason === 'server-registration-failed') return 'El teléfono obtuvo token, pero TuTop no pudo asociarlo a esta cuenta.';
