@@ -156,6 +156,13 @@ for (const bad of [null, {}, record('unknown'), record('adult', { revoked: true 
   assert.equal(trustedAgeBandFromServerRecord('child', bad, nowMs), 'unknown');
 }
 assert.equal(trustedAgeBandFromServerRecord('other', record(), nowMs), 'unknown');
+for (const expiry of ['2099-02-31T12:00:00.000Z','2099-04-31T12:00:00.000Z',
+  '2099-01-01T24:00:00.000Z','2099-01-01T12:00:00','2099-01-01T12:00:00.000+00:00',
+  '2099-01-01T12:00:00Z','2099-01-01T12:00:00.000Z trailing']) {
+  assert.equal(trustedAgeBandFromServerRecord('child', record('adult',{expires_at:expiry}),nowMs),'unknown',expiry);
+}
+assert.equal(trustedAgeBandFromServerRecord('child', record('adult',{expires_at:'2096-02-29T12:00:00.000Z'}),nowMs),'adult');
+console.log('PASS trusted age presentation rejects noncanonical or impossible expiry strings (synthetic)');
 const agePanel = fs.readFileSync('src/components/NationalAccountControls.tsx', 'utf8');
 const ageSettings = fs.readFileSync('src/services/nationalUserSettings.ts', 'utf8');
 assert.match(agePanel, /trustedAgeBand, setTrustedAgeBand/);

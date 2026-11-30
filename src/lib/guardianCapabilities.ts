@@ -105,9 +105,11 @@ export function trustedAgeBandFromServerRecord(uid: string, raw: unknown, nowMs:
   if (typeof record.subjectUid !== 'string' || record.subjectUid !== uid
     || record.issuer !== 'trusted_server' || record.revoked !== false
     || typeof record.expires_at !== 'string'
-    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(record.expires_at)) return 'unknown';
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(record.expires_at)) return 'unknown';
   const expiry = Date.parse(record.expires_at);
-  if (!Number.isFinite(expiry) || expiry <= nowMs
+  // REST decoding produces canonical UTC ISO strings. Reject rollover dates,
+  // timezone-less values and noncanonical strings rather than extending proof.
+  if (!Number.isFinite(expiry) || new Date(expiry).toISOString() !== record.expires_at || expiry <= nowMs
     || !VERIFIED_BANDS.has(record.band as AgeBand)) return 'unknown';
   return trustedAge(uid, {
     subjectUid: uid,
