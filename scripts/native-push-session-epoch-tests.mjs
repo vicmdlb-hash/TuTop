@@ -147,15 +147,19 @@ const pushStorage = {
   setItem: (key, value) => { pushMarkers.set(key, value); },
   removeItem: (key) => { pushMarkers.delete(key); },
 };
-assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), false);
+assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true, 'missing/legacy marker is not affirmative consent');
 assert.equal(setNativePushOptOut('synthetic-A', true, pushStorage), true);
 assert.equal(pushMarkers.get(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A'), '1');
 assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true);
-assert.equal(isNativePushOptedOut('synthetic-B', pushStorage), false, 'other UID must not inherit A preference');
+assert.equal(isNativePushOptedOut('synthetic-B', pushStorage), true, 'other UID must independently opt in');
 pushMarkers.set(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A', 'corrupted');
 assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true, 'tampered persistent opt-out must fail closed');
 assert.equal(setNativePushOptOut('synthetic-A', false, pushStorage), true);
+assert.equal(pushMarkers.get(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A'), '0');
 assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), false);
+assert.equal(isNativePushOptedOut('synthetic-B', pushStorage), true, 'A opt-in cannot authorize B');
+pushMarkers.delete(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A');
+assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true, 'lost preference must require renewed opt-in');
 assert.equal(isNativePushOptedOut('invalid uid!', pushStorage), true);
 assert.equal(setNativePushOptOut('invalid uid!', true, pushStorage), false);
 const inaccessible = {
@@ -334,7 +338,7 @@ assert(disable.includes('if (!isSameOwner()) return false;'), 'late token cleanu
 const permissionUI = fs.readFileSync('src/components/PermissionSettings.tsx','utf8');
 const deviceHealthUI = fs.readFileSync('src/components/DeviceHealthPanel.tsx','utf8');
 assert(permissionUI.includes("reason === 'user-opted-out'"));
-assert(permissionUI.includes("return 'Ver estado'"), 'opt-out must not be presented as retryable token failure');
+assert(permissionUI.includes("return 'Activar push'"), 'explicit opt-in action must not be disguised as a status check');
 assert(deviceHealthUI.includes("reason === 'user-opted-out'"));
 console.log('PASS synthetic native push per-owner opt-out persistence, fail-closed storage, no automatic re-register or stale routing');
 

@@ -20,7 +20,8 @@ function availableStorage(storage?: StorageLike): StorageLike | null {
 
 /**
  * Unknown or unavailable persistence fails closed to no automatic registration.
- * Only an absent key for a valid UID means no explicit opt-out.
+ * Missing/legacy or malformed preferences are NOT explicit consent.
+ * Require an affirmative per-account marker written by the enable action.
  */
 export function isNativePushOptedOut(uid: string, storage?: StorageLike): boolean {
   const key = safeKey(uid);
@@ -28,7 +29,7 @@ export function isNativePushOptedOut(uid: string, storage?: StorageLike): boolea
   if (!key || !target) return true;
   try {
     const value = target.getItem(key);
-    return value !== null;
+    return value !== '0';
   } catch { return true; }
 }
 
@@ -38,8 +39,8 @@ export function setNativePushOptOut(uid: string, optedOut: boolean, storage?: St
   const target = availableStorage(storage);
   if (!key || !target) return false;
   try {
-    if (optedOut) target.setItem(key, '1');
-    else target.removeItem(key);
-    return target.getItem(key) === (optedOut ? '1' : null);
+    const marker = optedOut ? '1' : '0';
+    target.setItem(key, marker);
+    return target.getItem(key) === marker;
   } catch { return false; }
 }

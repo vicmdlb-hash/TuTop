@@ -34,7 +34,7 @@ function stateLabel(id: CapabilityPermission, state: PermissionState091) {
 }
 
 function pushReasonCopy(reason: PushRegistrationReason | null) {
-  if (reason === 'user-opted-out') return 'El registro push está desactivado en esta instalación para esta cuenta. Puedes reactivarlo en Notificaciones y privacidad.';
+  if (reason === 'user-opted-out') return 'No hay autorización local activa para registrar push en esta cuenta. Si deseas recibir notificaciones, toca Activar push.';
   if (reason === 'preference-storage-unavailable') return 'No se pudo guardar tu preferencia de notificaciones de forma segura.';
   if (reason === 'firebase-config-rejected') return 'Firebase rechazó la configuración nativa de esta instalación.';
   if (reason === 'network-failure') return 'No hubo conexión suficiente para registrar notificaciones.';
@@ -47,7 +47,7 @@ function pushReasonCopy(reason: PushRegistrationReason | null) {
 function actionLabel(id: CapabilityPermission, state: PermissionState091, busy: boolean, pushRegistered?: boolean | null, pushReason?: PushRegistrationReason | null) {
   if (busy) return 'Comprobando…';
   if (id === 'camera' && state === 'granted') return 'Verificar';
-  if (id === 'notifications' && state === 'granted' && pushReason === 'user-opted-out') return 'Ver estado';
+  if (id === 'notifications' && state === 'granted' && pushReason === 'user-opted-out') return 'Activar push';
   if (id === 'notifications' && state === 'granted' && pushRegistered === false) return 'Reintentar';
   return state === 'granted' ? 'Comprobar' : 'Activar';
 }
