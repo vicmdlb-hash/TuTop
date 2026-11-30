@@ -93,7 +93,9 @@ export const pushBackend = {
     let committedVersion: unknown;
     await createFirstPushTokenDocument(
       async (record, options) => {
-        const result = await client.setDocument(`device_tokens/${id}`, record, options);
+        const result = await client.setDocument(`device_tokens/${id}`, record, {
+          ...options, requireAppCheck: true, beforeDispatch: assertOwner,
+        });
         committedVersion = result?.updateTime;
         return result;
       },

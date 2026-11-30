@@ -286,7 +286,7 @@ export class FirebaseRestClient {
     return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(this.config.projectId)}/databases/(default)/documents`;
   }
 
-  private async firestoreFetch(url: string, init: RequestInit = {}) {
+  private async firestoreFetch(url: string, init: RequestInit = {}, security: { requireAppCheck?: boolean; beforeDispatch?: () => void } = {}) {
     const token = await this.getIdToken();
     // Capture the exact post-refresh identity: UID alone is not enough on A -> A relogin.
     const requestSession = this.session;
@@ -301,7 +301,10 @@ export class FirebaseRestClient {
     const appCheck = await getNativeAppCheckToken(false).catch(() => null);
     // An App Check wait must not send A's request after a logout or account switch.
     assertCurrent();
+    if (security.requireAppCheck && !appCheck) throw new Error('PUSH_APP_CHECK_UNAVAILABLE');
     if (appCheck) headers.set('X-Firebase-AppCheck', appCheck);
+    // Revalidate the caller's consent/session fence after the last awaited credential.
+    security.beforeDispatch?.();
     if (init.body) headers.set('Content-Type', 'application/json');
     // Guard both successful and rejected network/body promises. Without finally,
     // a late 404 could become a false "not found" for the newly signed-in account.
@@ -327,7 +330,7 @@ export class FirebaseRestClient {
   async setDocument(
     path: string,
     data: Record<string, unknown>,
-    options: { merge?: boolean; exists?: boolean; updateTime?: string } = {},
+    options: { merge?: boolean; exists?: boolean; updateTime?: string; requireAppCheck?: boolean; beforeDispatch?: () => void } = {},
   ) {
     const parts = path.split('/').filter(Boolean);
     const documentId = parts.pop();
@@ -338,7 +341,7 @@ export class FirebaseRestClient {
     }
     if (options.exists === false) {
       const url = `${this.firestoreBase()}/${encodePath(parent)}?documentId=${encodeURIComponent(documentId)}`;
-      return this.firestoreFetch(url, { method: 'POST', body: JSON.stringify({ fields: encodeFields(data) }) });
+      return this.firestoreFetch(url, { method: 'POST', body: JSON.stringify({ fields: encodeFields(data) }) }, options);
     }
     const encodedEntries = Object.entries(data).filter(([, value]) => value !== undefined);
     const encodedData = Object.fromEntries(encodedEntries);
@@ -350,7 +353,7 @@ export class FirebaseRestClient {
     if (options.updateTime) params.set('currentDocument.updateTime', options.updateTime);
     const query = params.toString();
     const suffix = query ? `?${query}` : '';
-    return this.firestoreFetch(`${this.firestoreBase()}/${encodePath(path)}${suffix}`, { method: 'PATCH', body: JSON.stringify({ fields: encodeFields(encodedData) }) });
+    return this.firestoreFetch(`${this.firestoreBase()}/${encodePath(path)}${suffix}`, { method: 'PATCH', body: JSON.stringify({ fields: encodeFields(encodedData) }) }, options);
   }
 
   async deleteDocument(path: string) {

@@ -24,7 +24,7 @@ async function until(predicate, label) {
   for (let i = 0; i < 100 && !predicate(); i++) await Promise.resolve();
   assert(predicate(), 'synthetic await not reached: ' + label);
 }
-function makeHarness({ appCheckGate = null, bodyGate = null, expired = false } = {}) {
+function makeHarness({ appCheckGate = null, bodyGate = null, expired = false, appCheckValue = null } = {}) {
   const map = new Map();
   const storage = {
     getItem: (key) => map.get(key) ?? null,
@@ -46,7 +46,7 @@ function makeHarness({ appCheckGate = null, bodyGate = null, expired = false } =
   const appCheck = async () => {
     appCheckStarted = true;
     if (appCheckGate) await appCheckGate.promise;
-    return null;
+    return appCheckValue;
   };
   function load(source, imports = {}) {
     const module = { exports: {} };
@@ -157,6 +157,45 @@ console.log('PASS strict Secure Token REST refresh: wrong/missing UID, token and
   assert.equal(result.data.label, 'safe');
   assert.equal(h.persisted().uid, 'A');
 }
+
+// Registration transport must fail closed even when a prior App Check probe passed.
+for (const options of [{exists:false}, {exists:true,merge:true}]) {
+  const missing = makeHarness();
+  await assert.rejects(missing.clientA.setDocument('device_tokens/synthetic-A', {active:true},
+    {...options, requireAppCheck:true}), /PUSH_APP_CHECK_UNAVAILABLE/);
+  assert.equal(missing.requests.length,0);
+  const gate = deferred();
+  const delayed = makeHarness({appCheckGate:gate,appCheckValue:'synthetic-attestation'});
+  let consent = true;
+  const denied = delayed.clientA.setDocument('device_tokens/synthetic-A',{active:true},{
+    ...options, requireAppCheck:true,beforeDispatch:()=>{if(!consent)throw Error('PUSH_OWNER_SESSION_CHANGED');},
+  });
+  await until(()=>delayed.appCheckStarted(),'registration App Check wait');
+  consent = false;
+  gate.resolve();
+  await assert.rejects(denied,/PUSH_OWNER_SESSION_CHANGED/);
+  assert.equal(delayed.requests.length,0);
+  const valid = makeHarness({appCheckValue:'synthetic-attestation'});
+  let guards=0;
+  const accepted=valid.clientA.setDocument('device_tokens/synthetic-A',{active:true},{
+    ...options,requireAppCheck:true,beforeDispatch:()=>{guards++;},
+  });
+  await until(()=>valid.requests.length===1,'attested registration');
+  assert.equal(guards,1);
+  assert.equal(valid.requests[0].init.headers.get('X-Firebase-AppCheck'),'synthetic-attestation');
+  valid.settle(valid.requests[0]);
+  await accepted;
+}
+// Cleanup remains best effort even without App Check while staging enforcement is off.
+{
+  const cleanup=makeHarness();
+  const pending=cleanup.clientA.setDocument('device_tokens/synthetic-A',{active:false},{merge:true,exists:true});
+  await until(()=>cleanup.requests.length===1,'cleanup dispatch');
+  assert.equal(cleanup.requests[0].init.headers.has('X-Firebase-AppCheck'),false);
+  cleanup.settle(cleanup.requests[0]);
+  await pending;
+}
+console.log('PASS push registration transport requires App Check and revalidates consent before POST/PATCH; cleanup independent');
 
 // Changing A to B during App Check must prevent even dispatching A credentials.
 {

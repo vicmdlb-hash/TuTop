@@ -92,6 +92,7 @@ const register=backend.slice(backend.indexOf('async registerDeviceToken('),backe
 assert(register.includes('const assertOwner = () => {'));
 assert(register.includes('const tokenHash = await sha256(cleanToken);\n    assertOwner();'));
 assert(register.includes('await createFirstPushTokenDocument('), 'push registration must use create-first helper');
+assert(register.includes('...options, requireAppCheck: true, beforeDispatch: assertOwner,'), 'both create and update must preserve attestation and current consent at dispatch');
 assert(!register.includes('getDocument(`device_tokens/${id}`)'),
   'push registration must not pre-GET a missing token doc under strict rules');
 

@@ -268,6 +268,9 @@ async function syncGrantedPushTokenHealth(
   if (!appCheck) return { registered: false, reason: 'push-app-check-unavailable' };
   try { await registerToken(token, witness); }
   catch (error) {
+    if (!isCurrentPushSession(witness) || nativePushOptedOut()) return denied;
+    if (error instanceof Error && error.message === 'PUSH_APP_CHECK_UNAVAILABLE')
+      return { registered: false, reason: 'push-app-check-unavailable' };
     const classified = classifyPushFailure(error);
     return { registered: false, reason: classified === 'token-registration-failed' ? 'server-registration-failed' : classified };
   }
