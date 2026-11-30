@@ -75,6 +75,9 @@ export async function requestReservationAudit(fetcher, token, url, options = {},
   try {
     response = await fetcher(url, {
       ...options,
+      // Keep read-only audit requests bounded and reject HTTP redirects.
+      redirect: 'error',
+      signal: AbortSignal.timeout(20000),
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
     });
   } catch {
