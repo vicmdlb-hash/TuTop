@@ -6,7 +6,9 @@ const listings = fs.readFileSync('src/services/canonicalListingsBackend.ts', 'ut
 const hardener = fs.readFileSync('scripts/harden-canonical-v2-rules.mjs', 'utf8');
 const governance = fs.readFileSync('tests/firestore.v2.governance.test.mjs', 'utf8');
 
-assert.match(rest, /options: \{ merge\?: boolean; exists\?: boolean; updateTime\?: string \}/);
+assert.match(rest, /options: \{ merge\?: boolean; exists\?: boolean; updateTime\?: string; requireAppCheck\?: boolean; beforeDispatch\?: \(\) => void \}/);
+assert.match(rest, /if \(options\.updateTime && options\.exists !== undefined\)/);
+assert.match(rest, /if \(options\.updateTime\) params\.set\('currentDocument\.updateTime', options\.updateTime\)/);
 assert.match(rest, /currentDocument\.updateTime/);
 assert.match(rest, /FIRESTORE_PRECONDITION_CONFLICT/);
 
