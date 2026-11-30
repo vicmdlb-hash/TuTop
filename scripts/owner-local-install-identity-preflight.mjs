@@ -60,6 +60,37 @@ export function assessOwnerLocalInstallMetadata(input = {}) {
   };
 }
 
+/** Plan one 0.9.2 beta version above the highest declared issued and
+ * installed codes. Both physical lanes must supply exact package and signer
+ * metadata. This is not a device reading, signing, or install authorization. */
+export function planOwnerQaVersion(input = {}) {
+  const base = { operation:'DECLARED_TWO_DEVICE_VERSION_PLAN_ONLY',
+    candidateVersionCode:null, plan_passed:false, permission_to_install:false,
+    device_inventory_verified:false, candidate_apk_verified:false, release_allowed:false };
+  const fail = reason => ({...base,reason});
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('INPUT_INVALID');
+  const highest = code(input.highestIssuedVersionCode);
+  if (highest === null) return fail('HISTORICAL_VERSION_INVENTORY_UNKNOWN');
+  if (input.candidatePackage !== PACKAGE) return fail('CANDIDATE_PACKAGE_UNKNOWN_OR_INVALID');
+  const signer = cert(input.candidateCertSha256);
+  if (!signer) return fail('CANDIDATE_SIGNER_UNKNOWN_OR_INVALID');
+  const installed = [];
+  for (const device of [input.poco,input.samsung]) {
+    if (!device || device.installedState !== 'present' || device.installedPackage !== PACKAGE)
+      return fail('TWO_INSTALLED_DEVICE_IDENTITIES_REQUIRED');
+    const current = code(device.installedVersionCode);
+    if (current === null) return fail('INSTALLED_VERSION_CODE_UNKNOWN_OR_INVALID');
+    const currentSigner = cert(device.installedCertSha256);
+    if (!currentSigner || currentSigner !== signer)
+      return fail('INSTALLED_SIGNER_UNKNOWN_OR_MISMATCH');
+    installed.push(current);
+  }
+  const next = Math.max(90199, highest, ...installed) + 1;
+  if (next > 90299) return fail('BETA_VERSION_RANGE_EXHAUSTED_REVIEW_REQUIRED');
+  return {...base,candidateVersionCode:next,plan_passed:true,
+    reason:'DECLARED_VERSION_PLAN_ONLY_REQUIRES_REAL_APK_AND_DEVICE_PROOF'};
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   // Never emit paths, signer digests, environment contents or device identifiers.
   console.log(JSON.stringify(assessOwnerLocalInstallMetadata({

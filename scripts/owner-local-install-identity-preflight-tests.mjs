@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { assessOwnerLocalInstallMetadata as assess } from './owner-local-install-identity-preflight.mjs';
+import { assessOwnerLocalInstallMetadata as assess, planOwnerQaVersion as plan } from './owner-local-install-identity-preflight.mjs';
 
 const fingerprint='a'.repeat(64);
 const other='b'.repeat(64);
@@ -54,6 +54,31 @@ blocked({candidateVersionCode:Infinity},'CANDIDATE_VERSION_CODE_UNKNOWN_OR_INVAL
 assert.equal(assess({...complete,candidateCertSha256:fingerprint.toUpperCase()}).comparison_passed,true);
 assert.equal(assess({...complete,candidateCertSha256:fingerprint.match(/.{2}/g).join(':')}).comparison_passed,true);
 assert.equal(assess(null).reason,'INPUT_INVALID');
+const device = {installedState:'present',installedPackage:'mx.tutop.app',installedVersionCode:'90215',installedCertSha256:fingerprint};
+const planInput = {highestIssuedVersionCode:'90215',candidatePackage:'mx.tutop.app',candidateCertSha256:fingerprint,poco:device,samsung:{...device,installedVersionCode:'90220'}};
+assert.equal(plan(planInput).candidateVersionCode,90221);
+assert.equal(plan({...planInput,samsung:device}).candidateVersionCode,90216);
+for (const [input,reason] of [
+  [{...planInput,highestIssuedVersionCode:null},'HISTORICAL_VERSION_INVENTORY_UNKNOWN'],
+  [{...planInput,candidateCertSha256:null},'CANDIDATE_SIGNER_UNKNOWN_OR_INVALID'],
+  [{...planInput,poco:null},'TWO_INSTALLED_DEVICE_IDENTITIES_REQUIRED'],
+  [{...planInput,samsung:{...device,installedVersionCode:null}},'INSTALLED_VERSION_CODE_UNKNOWN_OR_INVALID'],
+  [{...planInput,poco:{...device,installedCertSha256:other}},'INSTALLED_SIGNER_UNKNOWN_OR_MISMATCH'],
+  [{...planInput,highestIssuedVersionCode:90299},'BETA_VERSION_RANGE_EXHAUSTED_REVIEW_REQUIRED'],
+]) {
+  const result=plan(input);
+  assert.equal(result.reason,reason);
+  assert.equal(result.plan_passed,false);
+  assert.equal(result.candidateVersionCode,null);
+}
+for (const input of [planInput,{...planInput,poco:null}]) {
+  const result=plan(input);
+  assert.equal(result.permission_to_install,false);
+  assert.equal(result.device_inventory_verified,false);
+  assert.equal(result.candidate_apk_verified,false);
+  assert.equal(result.release_allowed,false);
+}
+console.log('PASS two-device declared QA version planning; signer, unknown inventory and beta range fail closed');
 const src=fs.readFileSync('scripts/owner-local-install-identity-preflight.mjs','utf8');
 assert.doesNotMatch(src,/from ['"]node:(?:fs|child_process|net|http|https)['"]/);
 assert.doesNotMatch(src,/execFile|spawnSync|\badb\s+install\b|firebase:deploy|unlinkSync|rmSync/);
