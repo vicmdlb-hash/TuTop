@@ -73,7 +73,13 @@ function decodeValue(value: any): any {
   if ('booleanValue' in value) return value.booleanValue;
   if ('integerValue' in value) return Number(value.integerValue);
   if ('doubleValue' in value) return Number(value.doubleValue);
-  if ('timestampValue' in value) return new Date(value.timestampValue).toISOString();
+  if ('timestampValue' in value) {
+    // Validate the wire value before normalization. A rollover date must not
+    // become a plausible age proof, reservation expiry or retention timestamp.
+    if (typeof value.timestampValue !== 'string' || !isIsoDate(value.timestampValue))
+      throw new Error('FIRESTORE_TIMESTAMP_INVALID');
+    return new Date(value.timestampValue).toISOString();
+  }
   if ('arrayValue' in value) return (value.arrayValue?.values || []).map(decodeValue);
   if ('mapValue' in value) return decodeFields(value.mapValue?.fields || {});
   if ('referenceValue' in value) return value.referenceValue;

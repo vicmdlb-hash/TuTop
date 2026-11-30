@@ -116,6 +116,29 @@ function makeHarness({ appCheckGate = null, bodyGate = null, expired = false, ap
   assert.equal(valid.fields.reservation_expires_at?.timestampValue, '2024-02-29T12:00:00.123Z');
 }
 console.log('PASS Firestore date encoder rejects rollover/noncanonical strings as timestamps while preserving valid leap day');
+// Decode the actual wire envelope before age/expiry consumers can normalize it.
+for (const value of ['2099-02-31T12:00:00Z','2099-04-31T12:00:00.000Z',
+  '2099-01-01T24:00:00Z','2099-01-01T12:00:00','2099-01-01T12:00:00+00:00',null,0]) {
+  const h=makeHarness();
+  const pending=h.clientA.getDocument('demo/expiry');
+  await until(()=>h.requests.length===1,'invalid timestamp response');
+  h.settle(h.requests[0],{name:'projects/demo/databases/(default)/documents/demo/expiry',
+    fields:{expires_at:{timestampValue:value}}});
+  await assert.rejects(pending,/FIRESTORE_TIMESTAMP_INVALID/);
+}
+for (const [wire,expected] of [
+  ['2024-02-29T12:00:00Z','2024-02-29T12:00:00.000Z'],
+  ['2024-02-29T12:00:00.123456Z','2024-02-29T12:00:00.123Z'],
+  ['2024-02-29T12:00:00.123456789Z','2024-02-29T12:00:00.123Z'],
+]) {
+  const h=makeHarness();
+  const pending=h.clientA.getDocument('demo/expiry');
+  await until(()=>h.requests.length===1,'valid timestamp response');
+  h.settle(h.requests[0],{name:'projects/demo/databases/(default)/documents/demo/expiry',
+    fields:{expires_at:{timestampValue:wire}}});
+  assert.equal((await pending).data.expires_at,expected);
+}
+console.log('PASS Firestore wire timestamp decoder rejects malformed values before normalization; valid UTC and fractional timestamps remain usable');
 
 // The real REST refresh method must not persist a success-shaped but malformed
 // Secure Token response. Synthetic network only; no real Firebase credentials.
