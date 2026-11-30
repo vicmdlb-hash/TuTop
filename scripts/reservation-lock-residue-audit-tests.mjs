@@ -107,6 +107,9 @@ const sample = [{document:{name:'synthetic'}}];
 assert.deepEqual(await requestReservationAudit(async(url,options)=>{
   assert.equal(url,fakeUrl);
   assert.equal(options.headers.Authorization,'Bearer synthetic');
+  assert.equal(options.redirect,'error');
+  assert.ok(options.signal instanceof AbortSignal);
+  assert.equal(options.signal.aborted,false);
   return {ok:true,status:200,text:async()=>JSON.stringify(sample)};
 },'synthetic',fakeUrl),{status:200,data:sample});
 assert.doesNotMatch(source, /text\.slice\(0, 600\)/);
