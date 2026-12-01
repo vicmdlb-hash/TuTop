@@ -114,4 +114,28 @@ assert.deepEqual(reservationReconciliationPlan(null), {
 });
 console.log('PASS invalid reservation clock, expiry, and bilateral timestamps never authorize a state repair');
 
+// A valid timestamp format does not prove a confirmation has happened yet.
+for (const buyer of ['2026-09-05T17:00:00Z', '2026-09-05T18:00:00Z', '2026-09-05T19:00:00Z', null, 'invalid']) {
+  for (const seller of ['2026-09-05T17:00:00Z', '2026-09-05T18:00:00Z', '2026-09-05T19:00:00Z', null, 'invalid']) {
+    for (const listingStatus of ['active', 'sold_out']) {
+      const valid = [buyer, seller].every(value =>
+        value === '2026-09-05T17:00:00Z' || value === '2026-09-05T18:00:00Z');
+      const plan = reservationReconciliationPlan({
+        transaction: { status: 'completed', buyer_confirmed_at: buyer, seller_confirmed_at: seller },
+        listingStatus, nowMs,
+      });
+      if (!valid) assert.deepEqual(plan, { kind: 'none', reason: 'completed_requires_bilateral_confirmation' });
+      else if (listingStatus === 'active') assert.deepEqual(plan, { kind: 'repair_completed_listing', nextListingStatus: 'sold_out' });
+      else assert.deepEqual(plan, { kind: 'none', reason: 'completed_listing_already_sold' });
+    }
+  }
+}
+for (const invalidClock of [NaN, Infinity, 0, -1, null, 'invalid', 1.5]) {
+  assert.deepEqual(reservationReconciliationPlan({
+    transaction: { status: 'completed', buyer_confirmed_at: '2026-09-05T17:00:00Z', seller_confirmed_at: '2026-09-05T17:00:00Z' },
+    listingStatus: 'active', nowMs: invalidClock,
+  }), { kind: 'none', reason: 'reservation_clock_invalid' });
+}
+console.log('PASS future bilateral confirmations and invalid clocks never repair completed listings');
+
 console.log('Reservation reconciliation tests: PASS');
