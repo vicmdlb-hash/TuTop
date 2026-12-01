@@ -1,3 +1,12 @@
+// Sparse inventories must fail closed: map/filter otherwise skip missing entries.
+function isDenseArray(value) {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.hasOwn(value, index)) return false;
+  }
+  return true;
+}
+
 export function buildAccountErasurePlan({ projectId, uid, status, apply = false, directDeletes = [], queryDeletePaths = [], withdrawDocs = [], retained = [], blockers = [] }) {
   // A pure planner may be reused outside this CLI: never label a non-staging
   // project or a truthy non-boolean (e.g. 'false') as an authorized apply plan.
@@ -31,6 +40,9 @@ export function buildAccountErasurePlan({ projectId, uid, status, apply = false,
     if (!valid) throw new Error('ERASURE_DELETE_PATH_INVALID');
     return path;
   };
+  if (!isDenseArray(directDeletes) || !isDenseArray(queryDeletePaths)) {
+    throw new Error('ERASURE_DELETE_INVENTORY_INVALID');
+  }
   const deletePaths = [...new Set([
     ...directDeletes.map(path => checkDeletePath(path, true)),
     ...queryDeletePaths.map(path => checkDeletePath(path, false)),
@@ -40,7 +52,7 @@ export function buildAccountErasurePlan({ projectId, uid, status, apply = false,
   const allowedWithdrawals = new Set(['listings_v2', 'demand_requests']);
   // Unknown or malformed inventory entries may represent missed account data.
   // Fail closed instead of silently dropping them from the withdrawal proof.
-  if (!Array.isArray(withdrawDocs)) throw new Error('ERASURE_WITHDRAW_INVENTORY_INVALID');
+  if (!isDenseArray(withdrawDocs)) throw new Error('ERASURE_WITHDRAW_INVENTORY_INVALID');
   const normalizedWithdrawals = [...new Map(withdrawDocs
     .map((item) => {
       if (!item || !allowedWithdrawals.has(item.collection)) {
@@ -56,7 +68,7 @@ export function buildAccountErasurePlan({ projectId, uid, status, apply = false,
     .sort((a, b) => a.path.localeCompare(b.path));
   // An invalid count must never be silently discarded from the retention
   // inventory; otherwise the report could falsely claim a clean deletion.
-  if (!Array.isArray(retained) || !Array.isArray(blockers)) {
+  if (!isDenseArray(retained) || !isDenseArray(blockers)) {
     throw new Error('ERASURE_INVENTORY_INVALID');
   }
   const normalizedRetained = retained
