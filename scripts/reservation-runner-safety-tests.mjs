@@ -215,4 +215,47 @@ console.log('PASS runner only expires reservations or repairs bilateral completi
 console.log('PASS runner never writes cancelled/no_show/meetup states');
 console.log('PASS terminal reservation locks are cleaned only by trusted reconciliation');
 console.log('PASS completed marketplace clients do not own reservation-lock cleanup');
+// The terminal-lock runner must use the exact same bilateral timestamp
+// policy as the planner, and bind the observed listing version to the commit.
+const completedGuardStart = runner.indexOf('  const completedSafe =');
+const completedGuardEnd = runner.indexOf('  if ((completedSafe || terminalSafe)', completedGuardStart);
+assert(completedGuardStart >= 0 && completedGuardEnd > completedGuardStart);
+const { reservationReconciliationPlan: strictReservationPlan } = await import('../src/lib/reservationReconciliation.ts');
+const completedLockGuard = vm.runInNewContext(
+  '(transaction, listingStatus, listingSnapshot, lock, reservationReconciliationPlan) => {' +
+  runner.slice(completedGuardStart, completedGuardEnd) +
+  '\nreturn Boolean((completedSafe || terminalSafe) && snapshotSafe); }');
+const guardClock = Date.parse('2026-11-30T19:00:00Z');
+const strictPlan = input => strictReservationPlan({ ...input, nowMs: guardClock });
+for (const timestamp of ['2026-11-30T18:00:00Z', '2026-11-30T20:00:00Z', 'invalid', null]) {
+  for (const listingStatus of ['sold_out', 'active']) {
+    for (const updateTime of ['listing-version', null]) {
+      assert.equal(completedLockGuard({
+        status: 'completed', buyer_confirmed_at: timestamp, seller_confirmed_at: timestamp,
+        __updateTime: 'transaction-version',
+      }, listingStatus, { updateTime }, {
+        id: 'listing', listing_id: 'listing', __updateTime: 'lock-version',
+      }, strictPlan), timestamp === '2026-11-30T18:00:00Z' && listingStatus === 'sold_out' && updateTime !== null);
+    }
+  }
+}
+const cleanupWriteStart = runner.indexOf('  if (lockPlan.release_availability) {');
+const cleanupWriteEnd = runner.indexOf('  await requestJson', cleanupWriteStart);
+assert(cleanupWriteStart >= 0 && cleanupWriteEnd > cleanupWriteStart);
+const cleanupWrites = vm.runInNewContext(
+  '(lockPlan, patchWrite, deleteWrite) => { const writes = [];\n' +
+  runner.slice(cleanupWriteStart, cleanupWriteEnd) + '\nreturn writes; }');
+for (const release_availability of [true, false]) {
+  const writes = cleanupWrites({
+    release_availability, listing_id: 'listing', listing_update_time: 'listing-version',
+    lock_id: 'lock', lock_update_time: 'lock-version',
+  }, (path, data, version) => ({ path, data, version }), (path, version) => ({ path, version }));
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].version, 'listing-version');
+  assert.equal(writes[1].version, 'lock-version');
+  assert.equal(release_availability ? writes[0].data.availability_status : writes[0].data.status,
+    release_availability ? 'available' : 'sold_out');
+}
+console.log('PASS completed lock cleanup requires strict confirmation and listing version witness');
+
 console.log('Reservation runner safety checks: PASS');
