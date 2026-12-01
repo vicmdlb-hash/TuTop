@@ -122,7 +122,10 @@ const terminalPlan = (release_availability) => ({
   const state = initialState({ transactionStatus: 'completed', listingStatus: 'sold_out' });
   const result = await execute([], [terminalPlan(false)], state);
   assert.equal(result.output.cleanedLocks, 1);
-  assert.equal(result.commits[0].length, 2);
+  assert.equal(result.commits[0].length, 3);
+  assert(result.commits[0].some(w => w.update?.name.endsWith('/listings_v2/list-1')
+    && w.update.fields.status.stringValue === 'sold_out'
+    && w.currentDocument.updateTime === L), 'completed lock cleanup must preserve and version-check sold-out listing');
   assert(result.commits[0].some(w => w.update?.name.endsWith('/transactions_v2/tx-1')
     && w.update.fields.status.stringValue === 'completed'), 'terminal completed cleanup must preserve verified transaction status');
   assert.equal(state.get('listings_v2/list-1').fields.availability_status, 'reserved');
@@ -160,5 +163,13 @@ for (const [kind, changed] of [
   assert.equal(result.commits.length, 0);
   assert.equal(result.output.applied, 0);
   console.log('PASS no-op plan performs no writes');
+}
+{
+  const state = initialState({ transactionStatus: 'completed', listingStatus: 'sold_out',
+    listingTime: '2026-11-02T23:00:00.000000Z' });
+  const original = snapshot(state);
+  await assert.rejects(execute([], [terminalPlan(false)], state), /FAILED_PRECONDITION/);
+  assert.equal(snapshot(state), original, 'completed cleanup may not partially mutate a changed listing');
+  console.log('PASS completed cleanup rejects stale listing atomically');
 }
 console.log('Reservation reconciliation executable synthetic fixtures: PASS; zero network, credentials, files mutated or Firebase calls');
