@@ -26,11 +26,19 @@ export function reservationReconciliationPlan(input: {
   const { transaction, listingStatus } = input;
   const nowMs = input.nowMs === undefined ? Date.now() : input.nowMs;
 
+  // An invalid caller clock otherwise makes every comparison false and
+  // could wrongly expire a reservation. Do not emit a write plan.
+  if (typeof nowMs !== 'number' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+    return { kind: 'none', reason: 'reservation_clock_invalid' };
+  }
+
   if (transaction.status === 'completed') {
     // A truthy malformed confirmation is NOT proof of bilateral completion.
     // A wrong sold-out repair must not be inferred from untrusted timestamps.
-    if (parseStrictIsoTimestamp(transaction.buyer_confirmed_at) === null
-      || parseStrictIsoTimestamp(transaction.seller_confirmed_at) === null) {
+    const buyerConfirmedMs = parseStrictIsoTimestamp(transaction.buyer_confirmed_at);
+    const sellerConfirmedMs = parseStrictIsoTimestamp(transaction.seller_confirmed_at);
+    if (buyerConfirmedMs === null || sellerConfirmedMs === null
+      || buyerConfirmedMs > nowMs || sellerConfirmedMs > nowMs) {
       return { kind: 'none', reason: 'completed_requires_bilateral_confirmation' };
     }
     if (listingStatus !== 'sold_out') {
@@ -49,11 +57,6 @@ export function reservationReconciliationPlan(input: {
     return { kind: 'none', reason: 'status_not_auto_expirable' };
   }
 
-  // An invalid caller clock otherwise makes every comparison false and
-  // could wrongly expire a reservation. Do not emit a write plan.
-  if (typeof nowMs !== 'number' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
-    return { kind: 'none', reason: 'reservation_clock_invalid' };
-  }
   const expiresMs = parseStrictIsoTimestamp(transaction.reservation_expires_at);
   if (expiresMs === null) {
     return { kind: 'none', reason: 'reservation_expiry_missing_or_invalid' };
