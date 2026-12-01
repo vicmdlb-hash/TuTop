@@ -188,14 +188,13 @@ for (const lock of locks) {
   const listingStatus = listingStatusById.get(lock.listing_id);
   const listingSnapshot = listingSnapshotById.get(lock.listing_id);
   const completedSafe = transaction.status === 'completed'
-    && Boolean(transaction.buyer_confirmed_at)
-    && Boolean(transaction.seller_confirmed_at)
-    && listingStatus === 'sold_out';
+    && listingStatus === 'sold_out'
+    && reservationReconciliationPlan({ transaction, listingStatus }).reason === 'completed_listing_already_sold';
   const terminalSafe = ['cancelled', 'expired', 'no_show'].includes(transaction.status)
     && listingStatus === 'active'
     && listingSnapshot?.availability_status === 'reserved';
   const snapshotSafe = Boolean(transaction.__updateTime && lock.__updateTime
-    && lock.id === lock.listing_id && (!terminalSafe || listingSnapshot?.updateTime));
+    && lock.id === lock.listing_id && listingSnapshot?.updateTime);
   if ((completedSafe || terminalSafe) && snapshotSafe) {
     terminalLockPlans.push({
       lock_id: lock.id, listing_id: lock.listing_id, transaction_id: transaction.id,
@@ -270,6 +269,10 @@ for (const lockPlan of terminalLockPlans) {
     writes.push(patchWrite(`listings_v2/${lockPlan.listing_id}`,
       { availability_status: 'available', updated_at: new Date().toISOString() },
       lockPlan.listing_update_time));
+  } else {
+    // Preserve the sold-out status and atomically verify the observed listing version.
+    writes.push(patchWrite(`listings_v2/${lockPlan.listing_id}`,
+      { status: 'sold_out' }, lockPlan.listing_update_time));
   }
   writes.push(deleteWrite(`listing_reservation_locks/${lockPlan.lock_id}`, lockPlan.lock_update_time));
   await requestJson(`${base}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
