@@ -234,6 +234,27 @@ for (const malformedApply of ['false', 'true', 0, 1, null, {}, []]) {
 assert.equal(buildAccountErasurePlan({projectId, uid, status: 'pending', apply: false}).mode, 'dry-run');
 assert.equal(buildAccountErasurePlan({projectId, uid, status: 'pending', apply: true}).mode, 'apply');
 
+// Sparse arrays can skip map/filter validation and under-report residual risk.
+const inventoryFields = {
+  directDeletes: { value: `users/${uid}`, error: /ERASURE_DELETE_INVENTORY_INVALID/ },
+  queryDeletePaths: { value: 'favorites/f1', error: /ERASURE_DELETE_INVENTORY_INVALID/ },
+  withdrawDocs: { value: { collection: 'listings_v2', path: 'listings_v2/l1' }, error: /ERASURE_WITHDRAW_INVENTORY_INVALID/ },
+  retained: { value: { collection: 'chats', field: 'buyer_id', count: 1 }, error: /ERASURE_INVENTORY_INVALID/ },
+  blockers: { value: { code: 'active', collection: 'transactions_v2', id: 'tx1' }, error: /ERASURE_INVENTORY_INVALID/ },
+};
+for (const [field, { value, error }] of Object.entries(inventoryFields)) {
+  for (const invalid of [Array(1), Array(3), [value, , value], [, value], null, {}, 'not-array']) {
+    assert.throws(() => buildAccountErasurePlan({
+      projectId, uid, status: 'pending', [field]: invalid,
+    }), error);
+  }
+  for (const valid of [[], [value], [value, value]]) {
+    const plan = buildAccountErasurePlan({ projectId, uid, status: 'pending', [field]: valid });
+    assert.equal(residualRiskSummary(plan).safe_to_execute_in_staging, false);
+  }
+}
+console.log('PASS erasure sparse inventories rejected before planning');
+
 console.log('PASS clean account dry-run plan');
 console.log('PASS marketplace account dedupe/withdraw/retain plan');
 console.log('PASS active marketplace transactions block destructive erasure');
