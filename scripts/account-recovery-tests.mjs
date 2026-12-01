@@ -82,6 +82,25 @@ assert.doesNotMatch(adapterSource, /api[_-]?key|client[_-]?secret|bearer\s+[A-Za
 assert.match(publicRecoveryResponse(), /no confirma si una cuenta existe/i);
 
 console.log('PASS recovery attempts are rate-limited');
+
+// A saturated history must expire enough entries before permitting another attempt.
+for (let size = 3; size <= 12; size += 1) {
+  for (let shift = 0; shift < 10; shift += 1) {
+    const attempts = Array.from({ length: size }, (_, index) => ({
+      at: now - (index + shift) * 60_000, status: 'requested',
+    }));
+    const decision = evaluateRecoveryRateLimit(attempts, now);
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.retry_after_ms, (15 - shift - 2) * 60_000);
+    assert.equal(evaluateRecoveryRateLimit(attempts, now + decision.retry_after_ms - 1).allowed, false);
+    assert.equal(evaluateRecoveryRateLimit(attempts, now + decision.retry_after_ms).allowed, true);
+  }
+}
+const overfullRecoveryHistory = [1, 2, 3, 14].map(minutes => ({ at: now - minutes * 60_000, status: 'requested' }));
+assert.equal(evaluateRecoveryRateLimit(overfullRecoveryHistory, now).retry_after_ms, 12 * 60_000);
+assert.equal(evaluateRecoveryRateLimit(overfullRecoveryHistory, now + 60_000).allowed, false);
+console.log('PASS recovery overfull history and exact expiration boundary');
+
 console.log('PASS repeated failed challenges trigger a temporary lock');
 console.log('PASS runtime recovery provider remains deliberately disabled');
 console.log('PASS contract-test adapter covers email, SMS and recovery-code interfaces without network calls');
