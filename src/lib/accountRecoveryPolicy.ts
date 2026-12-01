@@ -42,7 +42,7 @@ export function evaluateRecoveryRateLimit(attempts: RecoveryAttempt[], now = Dat
     };
   }
   const recent = attempts
-    .filter((attempt) => now - attempt.at <= ACCOUNT_RECOVERY_POLICY.attempt_window_ms)
+    .filter((attempt) => now - attempt.at < ACCOUNT_RECOVERY_POLICY.attempt_window_ms)
     .sort((a, b) => b.at - a.at);
 
   // The normal attempt window is 15 minutes, but a lock lasts 30.
@@ -67,7 +67,8 @@ export function evaluateRecoveryRateLimit(attempts: RecoveryAttempt[], now = Dat
   }
 
   if (recent.length >= ACCOUNT_RECOVERY_POLICY.max_attempts_per_window) {
-    const oldest = recent[recent.length - 1]?.at || now;
+    // Wait until the threshold-th newest attempt expires, not the oldest of an overfull history.
+    const oldest = recent[ACCOUNT_RECOVERY_POLICY.max_attempts_per_window - 1].at;
     const retryAt = oldest + ACCOUNT_RECOVERY_POLICY.attempt_window_ms;
     if (retryAt > now) {
       return { allowed: false, retry_after_ms: retryAt - now, recent_attempts: recent.length, reason: 'rate_limited' };
