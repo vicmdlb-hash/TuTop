@@ -28,6 +28,7 @@ export function parseStrictIsoTimestamp(value: unknown): number | null {
 /** An absent expiry preserves explicit legacy offer compatibility.
  * A present malformed expiry never authorizes a fresh commercial action. */
 export function assertFreshOfferExpiry(value: unknown, nowMs = Date.now()): void {
+  if (!Number.isSafeInteger(nowMs) || nowMs <= 0) throw new Error('OFFER_CLOCK_INVALID');
   if (value === undefined) return;
   const expiresMs = parseStrictIsoTimestamp(value);
   if (expiresMs === null) throw new Error('OFFER_EXPIRY_INVALID');
@@ -57,16 +58,24 @@ export function transactionMatchesOfferRetry(
     amountMxn: number;
   },
 ) {
-  if (!data) return false;
-  const amount = Math.round(Number(data.agreed_amount_mxn) * 100) / 100;
-  const expectedAmount = Math.round(expected.amountMxn * 100) / 100;
+  if (!data || typeof data !== 'object' || !expected || typeof expected !== 'object') return false;
+  const ids = [expected.listingId, expected.chatId, expected.buyerId, expected.sellerId, expected.offerId];
+  if (ids.some(id => typeof id !== 'string' || !id.trim()) || expected.buyerId === expected.sellerId) return false;
+  const amount = data.agreed_amount_mxn;
+  const expectedAmount = expected.amountMxn;
+  // Stored canonical amounts are numeric pesos with cent precision; never
+  // coerce a string, boolean, null or round a malformed amount into a match.
+  const validAmount = (value: unknown): value is number => typeof value === 'number'
+    && Number.isFinite(value) && value >= 1 && value <= 1_000_000
+    && Math.round(value * 100) / 100 === value;
+  if (!validAmount(amount) || !validAmount(expectedAmount)) return false;
   return data.listing_id === expected.listingId
     && data.chat_id === expected.chatId
     && data.buyer_id === expected.buyerId
     && data.seller_id === expected.sellerId
     && data.accepted_offer_id === expected.offerId
     && amount === expectedAmount
-    && ['reserved', 'meetup_scheduled', 'completed'].includes(String(data.status || ''));
+    && (data.status === 'reserved' || data.status === 'meetup_scheduled' || data.status === 'completed');
 }
 
 export const TRANSACTION_RETRY_CONTRACT = {
