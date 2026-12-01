@@ -216,4 +216,25 @@ assert.match(moderationDashboard, /item\.data\.status === 'open' && <SmallButton
 assert.match(moderationDashboard, /reporte\(s\) con estado no reconocido/);
 console.log('PASS admin queue failures are visible and unauthorized actions are read-only');
 
+// TypeScript types are not a runtime authorization boundary.
+for (const active of [false, 'false', 'true', 1, 0, {}, [], null, undefined]) {
+  const malformedAdmin = { ...actor('moderator'), active };
+  checkDeny('ADMIN_REQUIRED', malformedAdmin, record('product'));
+  noShowDeny('ADMIN_REQUIRED', malformedAdmin, { status: 'open' });
+}
+for (const kind of [['product'], ['credential'], {}, null, 1, undefined]) {
+  checkDeny('MODERATION_CASE_KIND_INVALID', actor('moderator'), record(kind));
+}
+for (const status of [['open'], ['reviewing'], {}, null, 1, undefined]) {
+  checkDeny('MODERATION_CASE_INVALID_TRANSITION', actor('moderator'),
+    { kind: 'product', institution_id: 'uatx', status });
+}
+for (const kind of ['global', 'institution', 'unknown', null]) {
+  for (const institution_id of ['uatx', 'buap', '', null]) {
+    assert.equal(canModerateItem({ kind, institution_id }, items[0]),
+      kind === 'global' || (kind === 'institution' && institution_id === 'uatx'));
+  }
+}
+console.log('PASS moderation rejects malformed runtime types and unknown scopes');
+
 console.log('Institutional moderation tests: PASS');
