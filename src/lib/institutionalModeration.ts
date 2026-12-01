@@ -10,8 +10,10 @@ export type ModerationQueueItem = {
 };
 
 export function canModerateItem(scope: ModeratorScope, item: ModerationQueueItem) {
+  if (!scope || !item || typeof item !== 'object') return false;
   if (scope.kind === 'global') return true;
-  return Boolean(item.institution_id && item.institution_id === scope.institution_id);
+  return scope.kind === 'institution' && typeof scope.institution_id === 'string'
+    && scope.institution_id.trim().length > 0 && item.institution_id === scope.institution_id;
 }
 
 export function moderationQueueFor(scope: ModeratorScope, items: ModerationQueueItem[]) {
@@ -38,15 +40,15 @@ export function requireModerationCaseTransition(
   current: { kind?: unknown; status?: unknown; institution_id?: unknown },
   next: 'reviewing' | 'resolved' | 'dismissed',
 ): string | undefined {
-  if (!admin?.active) throw new Error('ADMIN_REQUIRED');
+  if (admin?.active !== true) throw new Error('ADMIN_REQUIRED');
   if (!current || typeof current !== 'object') throw new Error('MODERATION_CASE_INVALID');
   if (!['super_admin', 'trust_safety', 'moderator', 'institution_moderator',
     'verification_reviewer', 'support'].includes(admin.role)) {
     throw new Error('ROLE_SCOPE_DENIED');
   }
   const kind = current.kind;
-  if (!['credential', 'product', 'user', 'chat', 'possible_scam',
-    'prohibited_content', 'appeal', 'urgent_incident'].includes(String(kind))) {
+  if (typeof kind !== 'string' || !['credential', 'product', 'user', 'chat', 'possible_scam',
+    'prohibited_content', 'appeal', 'urgent_incident'].includes(kind)) {
     throw new Error('MODERATION_CASE_KIND_INVALID');
   }
   if (admin.role === 'verification_reviewer' && kind !== 'credential') {
@@ -66,7 +68,7 @@ export function requireModerationCaseTransition(
     throw new Error('INSTITUTION_SCOPE_DENIED');
   }
   const before = current.status;
-  if (!['open', 'reviewing'].includes(String(before))
+  if (typeof before !== 'string' || !['open', 'reviewing'].includes(before)
     || !['reviewing', 'resolved', 'dismissed'].includes(next)
     || (before === 'reviewing' && next === 'reviewing')) {
     throw new Error('MODERATION_CASE_INVALID_TRANSITION');
@@ -84,7 +86,7 @@ export function requireNoShowClaimDecision(
   current: { institution_id?: unknown; status?: unknown },
   next: 'upheld' | 'dismissed',
 ): string | undefined {
-  if (!admin?.active) throw new Error('ADMIN_REQUIRED');
+  if (admin?.active !== true) throw new Error('ADMIN_REQUIRED');
   if (!['super_admin', 'trust_safety', 'moderator', 'institution_moderator'].includes(admin.role)) {
     throw new Error('ROLE_SCOPE_DENIED');
   }
