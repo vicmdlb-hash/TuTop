@@ -69,4 +69,27 @@ console.log('PASS retry recovery accepts only exact deterministic transaction ma
 console.log('PASS competing offer/listing/buyer/amount cannot be mistaken for prior commit');
 console.log('PASS Firestore conflict/uncertain statuses only enter exact recovery path');
 console.log('PASS V2 bridge routes reservation creation through safe recovery wrapper');
+// Canonical retry identity cannot coerce values or round a malformed amount into a match.
+for (const amount of ['125', 125.001, 125.004, null, [], [125], true, NaN, Infinity, 0, -1, 1_000_001]) {
+  assert.equal(transactionMatchesOfferRetry({ ...existing, agreed_amount_mxn: amount }, expected), false);
+  assert.equal(transactionMatchesOfferRetry(existing, { ...expected, amountMxn: amount }), false);
+}
+for (const status of ['reserved', 'meetup_scheduled', 'completed', 'cancelled', ['reserved'], null, {}]) {
+  assert.equal(transactionMatchesOfferRetry({ ...existing, status }, expected),
+    ['reserved', 'meetup_scheduled', 'completed'].includes(status));
+}
+for (const amount of [1, 1.01, 125, 125.99, 1_000_000]) {
+  assert.equal(transactionMatchesOfferRetry({ ...existing, agreed_amount_mxn: amount }, { ...expected, amountMxn: amount }), true);
+}
+for (const field of ['listingId', 'chatId', 'buyerId', 'sellerId', 'offerId']) {
+  for (const value of ['', ' ', null, {}]) {
+    assert.equal(transactionMatchesOfferRetry(existing, { ...expected, [field]: value }), false);
+  }
+}
+for (const clock of [NaN, Infinity, 0, -1, null, '123', 1.5]) {
+  assert.throws(() => assertFreshOfferExpiry(undefined, clock), /OFFER_CLOCK_INVALID/);
+  assert.throws(() => assertFreshOfferExpiry('2026-12-01T01:00:00Z', clock), /OFFER_CLOCK_INVALID/);
+}
+console.log('PASS malformed retry amounts, identity, status and clock fail closed');
+
 console.log('Transaction retry idempotency tests: PASS');
