@@ -188,3 +188,32 @@ assert.equal(wrongProject.requests.length, 0);
 const emptyCandidate = mockGate({ desired: '', responses: [releaseFixture, ruleFixture] });
 await assert.rejects(emptyCandidate.result, /PRIVATE_QA_STAGING_RULES_SOURCE_DEPLOY_DRIFT/);
 console.log('PASS private QA staging Rules gate: 9 synthetic exact-match, drift and fail-closed cases; no network');
+
+/* Explicit candidate version and signer binding; the old one-line trigger
+ * cannot issue an APK. The plan is private and must never be logged. */
+assert.match(privatePreflight, /mapfile -t trigger_lines < ops\/private-qa-apk\.trigger/);
+assert(privatePreflight.includes('candidate_code="${trigger_lines[1]}"'));
+assert(privatePreflight.includes('^902(1[6-9]|[2-9][0-9])$'));
+assert(privatePreflight.includes('TUTOP_ANDROID_VERSION_CODE=%s'));
+assert.doesNotMatch(encryptedQa, /versionCode[ =]'?90200/);
+assert.equal((encryptedQa.match(/versionCode='\$\{TUTOP_ANDROID_VERSION_CODE\}'/g)||[]).length,2);
+assert(privateSigner.includes('"${certificate,,}" = "$TUTOP_QA_PLANNED_CERT_SHA256"'));
+assert(privateSigner.indexOf('signed APK differs from approved plan signer') < privateSigner.indexOf('TUTOP_EXPECTED_ANDROID_CERT_SHA256=$certificate'));
+assert(encryptedQa.includes('echo "version_code=$TUTOP_ANDROID_VERSION_CODE"'));
+const planGate=encryptedQa.match(/# PRIVATE_QA_VERSION_PLAN_GATE[\s\S]*?node --input-type=module <<'NODE'\n([\s\S]*?)\n          NODE/);
+assert(planGate);
+assert(encryptedQa.indexOf('# PRIVATE_QA_VERSION_PLAN_GATE') < encryptedQa.indexOf('      - name: Build connected Firebase app web code'));
+assert.match(encryptedQa,/TUTOP_QA_VERSION_PLAN_JSON: \$\{\{ secrets\.TUTOP_QA_VERSION_PLAN_JSON \}\}/);
+const {validateLocalQaVersionPlan}=await import('./local-private-qa-sign-encrypt.mjs');
+const planSource=planGate[1].replace(/^\s*import .*$/gm,'');
+const executePlanGate=new Function('fs','validateLocalQaVersionPlan','process','console',planSource);
+const planCert='a'.repeat(64),lane={installedState:'present',installedPackage:'mx.tutop.app',installedVersionCode:'90215',installedCertSha256:planCert};
+const validPlan={highestIssuedVersionCode:'90215',candidatePackage:'mx.tutop.app',candidateCertSha256:planCert,poco:lane,samsung:lane};
+for(const [raw,code,ok] of [[JSON.stringify(validPlan),'90216',true],['','90216',false],['{','90216',false],[JSON.stringify(validPlan),'90200',false],[JSON.stringify(validPlan),'90217',false],[JSON.stringify({...validPlan,samsung:{...lane,installedCertSha256:'b'.repeat(64)}}),'90216',false],[JSON.stringify({...validPlan,candidateCertSha256:'a'.repeat(64)+'\nINJECT=1'}),'90216',false]]) {
+  const writes=[],messages=[];let exited=0;
+  executePlanGate({appendFileSync:(path,value)=>writes.push([path,value])},validateLocalQaVersionPlan,{env:{TUTOP_QA_VERSION_PLAN_JSON:raw,TUTOP_ANDROID_VERSION_CODE:code,GITHUB_ENV:'synthetic-env'},exit:n=>{exited=n}},{log:m=>messages.push(m),error:m=>messages.push(m)});
+  assert.equal(exited,ok?0:42);
+  assert.deepEqual(writes,ok?[['synthetic-env','TUTOP_QA_PLANNED_CERT_SHA256='+planCert+'\n']]:[]);
+  assert.deepEqual(messages,[ok?'PRIVATE_QA_VERSION_PLAN_DECLARED_PASS':'PRIVATE_QA_VERSION_PLAN_BLOCKED']);
+}
+console.log('PASS encrypted QA explicit version and planned signer contract: 7 synthetic plan cases, no real secrets/signing');

@@ -53,6 +53,12 @@ jobs:
           test "$(git diff --name-only HEAD^ HEAD)" = 'ops/private-qa-apk.trigger'
           expected_parent="$(head -n 1 ops/private-qa-apk.trigger | tr -d '\r')"
           test "$(git rev-parse HEAD^)" = "$expected_parent"
+          # Require exactly two lines: exact source parent and explicit safe QA code.
+          mapfile -t trigger_lines < ops/private-qa-apk.trigger
+          [[ "${#trigger_lines[@]}" = 2 ]] || { echo "BLOCKED: explicit candidate version required"; exit 42; }
+          candidate_code="${trigger_lines[1]}"
+          [[ "$candidate_code" =~ ^902(1[6-9]|[2-9][0-9])$ ]] || { echo "BLOCKED: candidate version invalid"; exit 42; }
+          printf 'TUTOP_ANDROID_VERSION_CODE=%s\n' "$candidate_code" >> "$GITHUB_ENV"
           test -n "$TUTOP_QA_AGE_RECIPIENT" || { echo 'BLOCKED: generate an age public recipient and set TUTOP_QA_AGE_RECIPIENT'; exit 42; }
           [[ "$TUTOP_QA_AGE_RECIPIENT" =~ ^age1[a-z0-9]+$ ]] || { echo 'BLOCKED: age public recipient format invalid'; exit 42; }
           # Check owner key custody before installing dependencies or compiling.
@@ -64,6 +70,30 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Validate owner-declared QA version plan before build
+        env:
+          TUTOP_QA_VERSION_PLAN_JSON: ${{ secrets.TUTOP_QA_VERSION_PLAN_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # PRIVATE_QA_VERSION_PLAN_GATE
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { validateLocalQaVersionPlan } from './scripts/local-private-qa-sign-encrypt.mjs';
+          try {
+            const raw = process.env.TUTOP_QA_VERSION_PLAN_JSON;
+            if (typeof raw !== 'string' || raw.length === 0 || raw.length > 65536) throw Error('invalid');
+            const plan = JSON.parse(raw);
+            const signer = plan?.candidateCertSha256;
+            if (typeof signer !== 'string' || !/^[a-f0-9]{64}$/.test(signer)) throw Error('invalid');
+            validateLocalQaVersionPlan(plan, process.env.TUTOP_ANDROID_VERSION_CODE, signer);
+            fs.appendFileSync(process.env.GITHUB_ENV, 'TUTOP_QA_PLANNED_CERT_SHA256='+signer+'\n');
+            console.log('PRIVATE_QA_VERSION_PLAN_DECLARED_PASS');
+          } catch {
+            console.error('PRIVATE_QA_VERSION_PLAN_BLOCKED');
+            process.exit(42);
+          }
+          NODE
       - name: Java 21
         uses: actions/setup-java@v6
         with:
@@ -178,7 +208,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/configure-android-beta-version.mjs
-          grep -q 'versionCode 90200' android/app/build.gradle
+          grep -Eq "^[[:space:]]*versionCode ${TUTOP_ANDROID_VERSION_CODE}[[:space:]]*$" android/app/build.gradle
           grep -q 'versionName "0.9.2-beta.0"' android/app/build.gradle
       - name: Validate scoped FCM merger rule before Gradle
         shell: bash
@@ -205,7 +235,7 @@ jobs:
           set -euo pipefail
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
-          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q "package: name='mx.tutop.app' versionCode='90200' versionName='0.9.2-beta.0'"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$apk" | grep -q "package: name='mx.tutop.app' versionCode='${TUTOP_ANDROID_VERSION_CODE}' versionName='0.9.2-beta.0'"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify "$apk"
           # Google/Android's read-only packaging preflight for 16 KiB pages.
           # ZIP alignment alone does not prove native ELF segment alignment or physical QA.
@@ -357,13 +387,14 @@ jobs:
           "$apktool" sign --ks "$keystore" --ks-key-alias "$TUTOP_QA_KEY_ALIAS"             --ks-pass env:TUTOP_QA_JKS_PASSWORD --key-pass env:TUTOP_QA_KEY_PASSWORD             --out "$RUNNER_TEMP/TuTop-Private-QA.apk" android/app/build/outputs/apk/debug/app-debug.apk
           "$apktool" verify --verbose "$RUNNER_TEMP/TuTop-Private-QA.apk" >/dev/null
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$RUNNER_TEMP/TuTop-Private-QA.apk" >/dev/null
-          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$RUNNER_TEMP/TuTop-Private-QA.apk"             | grep -q "package: name='mx.tutop.app' versionCode='90200' versionName='0.9.2-beta.0'"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging "$RUNNER_TEMP/TuTop-Private-QA.apk"             | grep -q "package: name='mx.tutop.app' versionCode='${TUTOP_ANDROID_VERSION_CODE}' versionName='0.9.2-beta.0'"
           certificate="$("$apktool" verify --print-certs "$RUNNER_TEMP/TuTop-Private-QA.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
           [[ "$certificate" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'BLOCKED: QA signing certificate digest invalid'; exit 43; }
           [[ "${TUTOP_QA_KEY_ALIAS,,}" != "androiddebugkey" ]] || { echo 'BLOCKED: debug alias rejected at signing'; exit 43; }
           debug_certificate="${TUTOP_EXPECTED_ANDROID_CERT_SHA256:-}"
           [[ "$debug_certificate" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'BLOCKED: original debug signer missing'; exit 43; }
           [[ "${certificate,,}" != "${debug_certificate,,}" ]] || { echo 'BLOCKED: QA signer must differ from ephemeral debug signer'; exit 43; }
+          [[ "${TUTOP_QA_PLANNED_CERT_SHA256:-}" =~ ^[a-f0-9]{64}$ && "${certificate,,}" = "$TUTOP_QA_PLANNED_CERT_SHA256" ]] || { echo 'BLOCKED: signed APK differs from approved plan signer'; exit 43; }
           echo "TUTOP_EXPECTED_ANDROID_CERT_SHA256=$certificate" >> "$GITHUB_ENV"
           echo "cert_sha256=$certificate" >> "$GITHUB_OUTPUT"
           echo 'QA APK was signed with owner-managed private key and verified; never upload plaintext.'
@@ -400,6 +431,7 @@ jobs:
             echo "source_sha=$GITHUB_SHA"
             echo "package=mx.tutop.app"
             echo "version=0.9.2-beta.0"
+            echo "version_code=$TUTOP_ANDROID_VERSION_CODE"
             echo "firebase_project=tutop-beta-vicmdlb-1356585881"
             echo "qa_signed_apk_sha256=$apk_hash"
             echo "qa_certificate_sha256=$TUTOP_EXPECTED_ANDROID_CERT_SHA256"
