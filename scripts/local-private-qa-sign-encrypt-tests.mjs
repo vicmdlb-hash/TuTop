@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { validateLocalQaIntent, formatLocalQaProvenance, validateOwnerPublicManifest, validateLocalQaInputDigest, localQaCandidateDirectory } from './local-private-qa-sign-encrypt.mjs';
+import { validateLocalQaIntent, validateLocalQaVersionPlan, validateLocalQaBadging, formatLocalQaProvenance, validateOwnerPublicManifest, validateLocalQaInputDigest, localQaCandidateDirectory } from './local-private-qa-sign-encrypt.mjs';
 import { parseQaProvenance, assessPrivateNoAiSmoke } from './private-qa-no-ai-smoke-gate.mjs';
 
 const good={
  sourceSha:'a'.repeat(40),signerSha256:'8cdc55f2178668f606ac46fc40b49ff418d80128710ba61b5064fa00d81efa79',
  ageRecipient:'age1zqk5errpgfx9f2gkt8q2ptw393yw8fue6gq7f067ltek54hhzp3sje2v9p',
- alias:'tutop-qa-private-20261116'
+ alias:'tutop-qa-private-20261116',versionCode:'90216'
 };
 const intent=validateLocalQaIntent(good);
 const inputHash='a'.repeat(64);
@@ -45,6 +45,7 @@ assert.equal(p.qa_certificate_sha256,good.signerSha256);
 assert.equal(p.qa_signed_apk_sha256,'b'.repeat(64));
 assert.equal(p.package,'mx.tutop.app');
 assert.equal(p.version,'0.9.2-beta.0');
+assert.equal(p.version_code,'90216');
 assert.equal(p.firebase_project,'tutop-beta-vicmdlb-1356585881');
 assert.equal(p.encryption,'age-public-recipient');
 assert.equal(p.release_ready,'false');
@@ -70,3 +71,21 @@ for (const required of ['TUTOP_QA_INPUT_APK_SHA256','validateLocalQaInputDigest(
 for (const forbidden of ['unlinkSync(destination)','unlinkSync(prov)','renameSync(encrypted,destination)']) assert(!guardSource.includes(forbidden));
 console.log('PASS owner-local input digest and SHA-isolated output contract');
 console.log('PASS owner-local private QA signer contract: fail-closed, same exact provenance, no remote secrets, R6 never self-authorized');
+
+// Declared two-device plan and exact APK version binding; no ADB or real signing.
+const lane={installedState:'present',installedPackage:'mx.tutop.app',installedVersionCode:'90215',installedCertSha256:good.signerSha256};
+const plan={highestIssuedVersionCode:'90215',candidatePackage:'mx.tutop.app',candidateCertSha256:good.signerSha256,poco:lane,samsung:lane};
+assert.equal(validateLocalQaVersionPlan(plan,'90216',good.signerSha256),'90216');
+for(const invalid of [undefined,'90200','90215','90300','90216.0','9.0216e4',' 90216',90216]) {
+  assert.throws(()=>validateLocalQaIntent({...good,versionCode:invalid}),/LOCAL_QA_VERSION_CODE_INVALID/);
+}
+for(const [badPlan,code] of [[{...plan,highestIssuedVersionCode:'90214'},'90216'],[{...plan,poco:null},'90216'],[{...plan,samsung:{...lane,installedVersionCode:'90216'}},'90216'],[{...plan,samsung:{...lane,installedCertSha256:'b'.repeat(64)}},'90216'],[plan,'90217'],[{...plan,highestIssuedVersionCode:'90299'},'90299'],[{...plan,candidateCertSha256:'b'.repeat(64)},'90216']]) {
+  assert.throws(()=>validateLocalQaVersionPlan(badPlan,code,good.signerSha256),/LOCAL_QA_VERSION_PLAN_INVALID/);
+}
+const badge="package: name='mx.tutop.app' versionCode='90216' versionName='0.9.2-beta.0'";
+assert.doesNotThrow(()=>validateLocalQaBadging(badge,intent));
+for(const badBadge of [badge.replace('90216','90200'),badge.replace('90216','90217'),badge.replace('mx.tutop.app','mx.tutop.app.lab'),badge.replace('0.9.2-beta.0','0.9.2-beta.1'),badge+'\n'+badge,'']) {
+  assert.throws(()=>validateLocalQaBadging(badBadge,intent),/LOCAL_QA_PACKAGE_VERSION_MISMATCH/);
+}
+assert.throws(()=>formatLocalQaProvenance({...intent,version_code:undefined},'b'.repeat(64)),/LOCAL_QA_PROVENANCE_INVALID/);
+console.log('PASS local QA version plan and exact APK version binding: 24 synthetic checks; no ADB, no signing');

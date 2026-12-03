@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { extractApkSignerDigest } from './apksigner-certificate-digest.mjs';
+import { planOwnerQaVersion } from './owner-local-install-identity-preflight.mjs';
 
 const PROJECT = 'tutop-beta-vicmdlb-1356585881';
 const PACKAGE = 'mx.tutop.app';
@@ -22,7 +23,24 @@ const ALIAS = /^[a-z0-9][a-z0-9._-]{4,79}$/;
 const MAX_APK = 200 * 1024 * 1024;
 const HASH = data => crypto.createHash('sha256').update(data).digest('hex');
 
-export function validateLocalQaIntent({ sourceSha, signerSha256, ageRecipient, alias }) {
+// Historical Build121 used 90215. Do not silently issue an older or equal QA code.
+// This validates a declared plan; it does not verify devices or authorize an install.
+const QA_CODE = /^902(?:1[6-9]|[2-9][0-9])$/;
+export function validateLocalQaVersionPlan(plan, expectedCode, signerSha256) {
+  if (typeof expectedCode !== 'string' || !QA_CODE.test(expectedCode)
+      || !plan || typeof plan !== 'object' || Array.isArray(plan)
+      || !/^\d{5}$/.test(String(plan.highestIssuedVersionCode ?? ''))
+      || Number(plan.highestIssuedVersionCode) < 90215
+      || plan.candidatePackage !== PACKAGE || plan.candidateCertSha256 !== signerSha256)
+    throw Error('LOCAL_QA_VERSION_PLAN_INVALID');
+  const result = planOwnerQaVersion(plan);
+  if (!result.plan_passed || String(result.candidateVersionCode) !== expectedCode)
+    throw Error('LOCAL_QA_VERSION_PLAN_INVALID');
+  return expectedCode;
+}
+export function validateLocalQaIntent({ sourceSha, signerSha256, ageRecipient, alias, versionCode }) {
+  if (typeof versionCode !== 'string' || !QA_CODE.test(versionCode))
+    throw Error('LOCAL_QA_VERSION_CODE_INVALID');
   if (typeof sourceSha !== 'string' || !SHA40.test(sourceSha))
     throw Error('LOCAL_QA_SOURCE_SHA_INVALID');
   if (typeof signerSha256 !== 'string' || !SHA256.test(signerSha256))
@@ -32,16 +50,18 @@ export function validateLocalQaIntent({ sourceSha, signerSha256, ageRecipient, a
   if (typeof alias !== 'string' || !ALIAS.test(alias) || alias === 'androiddebugkey')
     throw Error('LOCAL_QA_DEBUG_OR_INVALID_SIGNING_ALIAS');
   return { source_sha:sourceSha, expected_cert_sha256:signerSha256,
-    age_public_recipient:ageRecipient, alias };
+    age_public_recipient:ageRecipient, alias, version_code:versionCode };
 }
 
 export function formatLocalQaProvenance(intent, signedApkSha256) {
   if (!intent || !SHA40.test(intent.source_sha)
       || !SHA256.test(intent.expected_cert_sha256)
+      || typeof intent.version_code !== 'string' || !QA_CODE.test(intent.version_code)
       || !SHA256.test(signedApkSha256))
     throw Error('LOCAL_QA_PROVENANCE_INVALID');
   return [
     'source_sha='+intent.source_sha, 'package='+PACKAGE, 'version='+VERSION,
+    'version_code='+intent.version_code,
     'firebase_project='+PROJECT, 'qa_signed_apk_sha256='+signedApkSha256,
     'qa_certificate_sha256='+intent.expected_cert_sha256,
     'encryption=age-public-recipient', 'release_ready=false',
@@ -82,11 +102,16 @@ function run(bin,args,timeout=180000) {
   if (r.error || r.status !== 0) throw Error('LOCAL_QA_TOOL_FAILED');
   return r.stdout;
 }
-function verifyPackage(aapt2, apk) {
-  const x=run(aapt2,['dump','badging',apk]);
-  const m=/(?:^|\n)package:\s+name='([^']+)'\s+versionCode='([^']+)'\s+versionName='([^']+)'/.exec(x);
-  if (!m || m[1] !== PACKAGE || m[2] !== '90200' || m[3] !== VERSION)
+export function validateLocalQaBadging(x, intent) {
+  const matches = typeof x === 'string'
+    ? [...x.matchAll(/(?:^|\n)package:\s+name='([^']+)'\s+versionCode='([^']+)'\s+versionName='([^']+)'/g)] : [];
+  const m = matches[0];
+  if (!intent || typeof intent.version_code !== 'string' || !QA_CODE.test(intent.version_code)
+      || matches.length !== 1 || m[1] !== PACKAGE || m[2] !== intent.version_code || m[3] !== VERSION)
     throw Error('LOCAL_QA_PACKAGE_VERSION_MISMATCH');
+}
+function verifyPackage(aapt2, apk, intent) {
+  validateLocalQaBadging(run(aapt2,['dump','badging',apk]), intent);
 }
 export function validateOwnerPublicManifest(m, intent) {
   const expectedCert = String(intent?.expected_cert_sha256 || '').toLowerCase();
@@ -129,10 +154,15 @@ function execute() {
     signerSha256:required('TUTOP_QA_EXPECTED_CERT_SHA256').replace(/:/g,'').toLowerCase(),
     ageRecipient:required('TUTOP_QA_AGE_RECIPIENT'),
     alias:required('TUTOP_QA_KEY_ALIAS').toLowerCase(),
+    versionCode:required('TUTOP_ANDROID_VERSION_CODE'),
   });
   const exactHead=run('git',['rev-parse','HEAD']).trim().toLowerCase();
   if (exactHead!==intent.source_sha || run('git',['status','--porcelain']).trim())
     throw Error('LOCAL_QA_SOURCE_DIRTY_OR_MISMATCH');
+  const planPath=requireFile('TUTOP_QA_VERSION_PLAN_PATH');
+  if (fs.statSync(planPath).size>65536) throw Error('LOCAL_QA_VERSION_PLAN_INVALID');
+  validateLocalQaVersionPlan(JSON.parse(fs.readFileSync(planPath,'utf8')),
+    intent.version_code,intent.expected_cert_sha256);
   const publicManifest=validateOwnerManifest(requireFile('TUTOP_QA_PUBLIC_MANIFEST_PATH'),intent);
   const input=requireFile('TUTOP_QA_INPUT_APK');
   if (fs.statSync(input).size>MAX_APK) throw Error('LOCAL_QA_APK_TOO_LARGE');
@@ -150,7 +180,7 @@ function execute() {
   required('TUTOP_QA_KEY_PASSWORD');
   if (run(ageKeygen,['-y',ageIdentity]).trim()!==intent.age_public_recipient)
     throw Error('LOCAL_QA_OWNER_AGE_IDENTITY_MISMATCH');
-  verifyPackage(aapt2,input);
+  verifyPackage(aapt2,input,intent);
   const {dir,out}=secureOutputRoot(intent.source_sha);
   const destination=path.join(out,'TuTop-Private-QA.apk.age');
   const prov=path.join(out,'TuTop-Private-QA.provenance.txt');
@@ -166,12 +196,12 @@ function execute() {
     fs.copyFileSync(input,snapshot,fs.constants.COPYFILE_EXCL);
     if (fs.statSync(snapshot).size>MAX_APK) throw Error('LOCAL_QA_APK_TOO_LARGE');
     validateLocalQaInputDigest(inputHash,HASH(fs.readFileSync(snapshot)));
-    verifyPackage(aapt2,snapshot);
+    verifyPackage(aapt2,snapshot,intent);
     const apksigner=['-jar',signerJar];
     run(java,[...apksigner,'sign','--ks',keystore,
       '--ks-key-alias',intent.alias,'--ks-pass','env:TUTOP_QA_JKS_PASSWORD',
       '--key-pass','env:TUTOP_QA_KEY_PASSWORD','--out',signed,snapshot]);
-    verifyPackage(aapt2,signed);
+    verifyPackage(aapt2,signed,intent);
     const certOutput=run(java,[...apksigner,'verify','--print-certs',signed]);
     const cert=extractApkSignerDigest(certOutput,'SHA-256',64).toLowerCase();
     if (cert!==intent.expected_cert_sha256)
@@ -193,7 +223,7 @@ function execute() {
     console.log(JSON.stringify({status:'PRIVATE_QA_ENCRYPTED_OWNER_RECOVERY_PASS',
       scope:'LOCAL_OWNER_ONLY_NO_FIREBASE_NO_RELEASE',source_sha:intent.source_sha,
       qa_signed_apk_sha256:signedHash,qa_certificate_sha256:cert,
-      input_apk_sha256:inputHash,
+      input_apk_sha256:inputHash,version_code:intent.version_code,
       age_public_recipient:intent.age_public_recipient,
       ciphertext_sha256:HASH(fs.readFileSync(destination)),
       release_blocked:true,r6_release_blocked:true}));
@@ -211,6 +241,7 @@ if (process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv
       'LOCAL_QA_OWNER_AGE_IDENTITY_MISMATCH',
       'LOCAL_QA_SIGNER_MISMATCH','LOCAL_QA_OWNER_DECRYPTION_MISMATCH',
       'LOCAL_QA_PACKAGE_VERSION_MISMATCH','LOCAL_QA_REFUSE_OVERWRITE',
+      'LOCAL_QA_VERSION_CODE_INVALID','LOCAL_QA_VERSION_PLAN_INVALID',
       'LOCAL_QA_INPUT_APK_DIGEST_MISMATCH','LOCAL_QA_OUTPUT_READBACK_MISMATCH',
       'LOCAL_QA_CANDIDATE_DIRECTORY_INVALID','LOCAL_QA_TOOL_FAILED',
     ]);

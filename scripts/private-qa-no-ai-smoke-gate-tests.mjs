@@ -110,3 +110,16 @@ assert.throws(()=>parseQaProvenance('source_sha=x\nsource_sha=y'),/DUPLICATE_PRO
 assert.throws(()=>parseQaProvenance('idToken=secret'),/UNEXPECTED_PROVENANCE_KEY/);
 assert.throws(()=>parseQaProvenance('malformed'),/INVALID_PROVENANCE_LINE/);
 console.log('PASS private NO-AI smoke self-report fixture + 25 fail-closed checks; R6 and release ALWAYS BLOCKED');
+
+// New provenance code is bound to the same APK hash; legacy self-reports still never unlock R6.
+const versioned={...p,version_code:'90216'};
+assert.equal(assessPrivateNoAiSmoke(versioned,e,now).private_smoke_evidence_complete,true);
+assert.equal(assessPrivateNoAiSmoke(versioned,e,now).release_blocked,true);
+for(const version_code of ['90200','90215','90300','9.0216e4',90216,undefined]) {
+  const verdict=assessPrivateNoAiSmoke({...p,version_code},e,now);
+  assert.equal(verdict.private_smoke_evidence_complete,false);
+  assert.equal(verdict.r6_release_blocked,true);
+}
+assert.equal(parseQaProvenance('version_code=90216').version_code,'90216');
+assert.throws(()=>parseQaProvenance('version_code=90216\nversion_code=90217'),/DUPLICATE_PROVENANCE_KEY/);
+console.log('PASS versioned QA provenance validation; legacy self-report still cannot unlock R6');

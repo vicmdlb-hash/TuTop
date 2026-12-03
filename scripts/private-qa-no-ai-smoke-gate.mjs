@@ -18,6 +18,9 @@ export const PRIVATE_SMOKE_CASES = Object.freeze([
   'offline_reconnect','android_back','safe_areas','app_check_token_observed',
   'remote_ai_disabled',
 ]);
+// Historical provenance omitted version_code; accept that format only as the existing
+// self-report contract. New local-signer provenance includes a strict candidate code.
+const VERSIONED_PROVENANCE_KEYS = [...PROVENANCE_KEYS,'version_code'];
 const EVIDENCE_KEYS = [
   'schema','source_sha','apk_sha256','certificate_sha256','firebase_project',
   'remote_ai_enabled','observed_at','device','recovery','cases',
@@ -47,7 +50,7 @@ export function parseQaProvenance(raw) {
     const at = line.indexOf('=');
     if (at <= 0) throw Error('INVALID_PROVENANCE_LINE');
     const key = line.slice(0,at), value = line.slice(at+1);
-    if (!PROVENANCE_KEYS.includes(key)) throw Error('UNEXPECTED_PROVENANCE_KEY');
+    if (!VERSIONED_PROVENANCE_KEYS.includes(key)) throw Error('UNEXPECTED_PROVENANCE_KEY');
     if (Object.hasOwn(data,key)) throw Error('DUPLICATE_PROVENANCE_KEY');
     if (!value || value.length > 150) throw Error('INVALID_PROVENANCE_VALUE');
     data[key]=value;
@@ -56,13 +59,15 @@ export function parseQaProvenance(raw) {
 }
 export function assessPrivateNoAiSmoke(p,e,now=Date.now()) {
   const errors=[];
-  const validProvenance = exactKeys(p, PROVENANCE_KEYS, 'provenance', errors);
+  const hasVersionCode = isObject(p) && Object.hasOwn(p,'version_code');
+  const validProvenance = exactKeys(p, hasVersionCode ? VERSIONED_PROVENANCE_KEYS : PROVENANCE_KEYS, 'provenance', errors);
   if (validProvenance) {
     if (!SHA40.test(p.source_sha)) errors.push('source_sha invalid');
     if (!SHA256.test(p.qa_signed_apk_sha256)) errors.push('APK SHA-256 invalid');
     if (!SHA256.test(p.qa_certificate_sha256)) errors.push('signer SHA-256 invalid');
     if (p.package !== 'mx.tutop.app' || p.version !== '0.9.2-beta.0'
       || p.firebase_project !== PROJECT) errors.push('wrong package/version/staging');
+    if (hasVersionCode && (typeof p.version_code !== 'string' || !/^902(?:1[6-9]|[2-9][0-9])$/.test(p.version_code))) errors.push('invalid candidate version_code');
     if (p.encryption !== 'age-public-recipient') errors.push('age encryption is required');
     if (p.release_ready !== 'false' || p.device_a_b_passed !== 'false') errors.push('fake release/physical success');
   }
