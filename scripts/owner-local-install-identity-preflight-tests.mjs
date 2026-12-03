@@ -92,3 +92,16 @@ assert.equal(fallback.comparison_passed,false);
 assert.equal(fallback.reason,'CANDIDATE_PACKAGE_UNKNOWN_OR_INVALID');
 assert.equal(fallback.permission_to_install,false);
 console.log('PASS owner-declared Android identity preflight: downgrade/equal-code/mismatched-cert/unknown blocked; no ADB, APK, secret reads or install');
+
+// Exercise the real configurator in a virtual filesystem: no Android project or APK writes.
+const configureSource=fs.readFileSync('scripts/configure-android-beta-version.mjs','utf8');
+const configureCases=[["0.9.2-beta.0",null,90200],["0.9.1-beta.0",null,90100],["0.9.2-beta.0","90216",90216],["0.9.2-beta.0","90299",90299],["0.9.1-beta.0","90199",90199],["0.9.2-beta.0","",null],["0.9.2-beta.0"," ",null],["0.9.2-beta.0"," 90216",null],["0.9.2-beta.0","90216 ",null],["0.9.2-beta.0","+90216",null],["0.9.2-beta.0","090216",null],["0.9.2-beta.0","0x16068",null],["0.9.2-beta.0","9.0216e4",null],["0.9.2-beta.0","90216.0",null],["0.9.2-beta.0","90216.5",null],["0.9.2-beta.0","90199",null],["0.9.2-beta.0","90300",null],["0.9.2-beta.0","NaN",null],["0.9.2-beta.0","Infinity",null],["0.9.2-beta.0","90216x",null],["0.9.2-beta.0","９０２１６",null],["0.9.3-beta.0","90216",null],["0.9.1-beta.0","90216",null]];
+for(const [version,raw,expected] of configureCases){
+  let gradle='android {\n versionCode 1\n versionName "1.0"\n}',writes=0,exitCode=0;
+  const env=raw===null?{}:{TUTOP_ANDROID_VERSION_CODE:raw};
+  const virtualFs={readFileSync:p=>p==='package.json'?JSON.stringify({version}):gradle,existsSync:()=>true,writeFileSync:(p,v)=>{assert.equal(p,'android/app/build.gradle');gradle=v;writes++}};
+  const halted=Symbol('halted');
+  try {new Function('fs','process','console',configureSource.replace("import fs from 'node:fs';",""))(virtualFs,{env,exit:n=>{exitCode=n;throw halted}},{log(){},error(){}});}catch(e){if(e!==halted)throw e;}
+  if(expected===null){assert.equal(exitCode,2);assert.equal(writes,0);}else{assert.equal(exitCode,0);assert.equal(writes,1);assert(gradle.includes('versionCode '+expected));assert(gradle.includes('versionName "'+version+'"'));}
+}
+console.log('PASS Android version configurator canonical decimal input: 23 synthetic cases, no real Gradle writes');
