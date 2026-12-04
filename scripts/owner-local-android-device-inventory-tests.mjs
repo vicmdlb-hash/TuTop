@@ -15,9 +15,10 @@ const packageOk = 'package:mx.tutop.app\n';
 const dump = 'Package [other.app] (abc):\n  versionCode=999999\nPackage [mx.tutop.app] (def):\n  userId=10323\n  versionCode=90215 minSdk=24 targetSdk=36\n  versionName=0.9.2-beta.11\n';
 const expectedQueries = [
   ['devices'],
-  ['shell','pm','list','packages','mx.tutop.app'],
-  ['shell','dumpsys','package','mx.tutop.app'],
-  ['shell','getprop','ro.build.version.release'],
+  ['-s','SENSITIVE_TEST_SERIAL','shell','pm','list','packages','mx.tutop.app'],
+  ['-s','SENSITIVE_TEST_SERIAL','shell','dumpsys','package','mx.tutop.app'],
+  ['-s','SENSITIVE_TEST_SERIAL','shell','getprop','ro.build.version.release'],
+  ['devices'],
 ];
 function fakeRunner(outputs, calls) {
   return (binary, args, options) => {
@@ -52,7 +53,7 @@ let calls=[];
 const never=()=>{throw Error('must not call adb');};
 assert.equal(collect({argv:[],env:ack,run:never}).status,'OWNER_READ_ONLY_ACK_REQUIRED');
 assert.equal(collect({argv:['--owner-read-only'],env:{},run:never}).status,'OWNER_READ_ONLY_ACK_REQUIRED');
-const good=collect({argv:['--owner-read-only'],env:ack,run:fakeRunner([listed,packageOk,dump,'15\n'],calls)});
+const good=collect({argv:['--owner-read-only'],env:ack,run:fakeRunner([listed,packageOk,dump,'15\n',listed],calls)});
 assert.equal(good.status,'INSTALLED_VERSION_OBSERVED_REQUIRES_CERT_AND_OWNER_REVIEW');
 assert.equal(good.installed_version_code,90215);
 assert.equal(good.android_release,'15');
@@ -67,11 +68,19 @@ assert(!JSON.stringify(good).includes('0.9.2-beta.11'));
 calls=[];
 const invalidRelease = collect({
   argv:['--owner-read-only'],env:ack,
-  run:fakeRunner([listed,packageOk,dump,'PRIVATE_SERIAL\n'],calls),
+  run:fakeRunner([listed,packageOk,dump,'PRIVATE_SERIAL\n',listed],calls),
 });
 assert.equal(invalidRelease.status,'INSTALLED_VERSION_OBSERVED_REQUIRES_CERT_AND_OWNER_REVIEW');
 assert.equal(invalidRelease.android_release,null);
 assert(!JSON.stringify(invalidRelease).includes('PRIVATE_SERIAL'));
+calls=[];
+const swapped = collect({argv:['--owner-read-only'],env:ack,
+  run:fakeRunner([listed,packageOk,dump,'15\n','List of devices attached\nOTHER_SERIAL\tdevice\n'],calls)});
+assert.equal(swapped.status,'DEVICE_CHANGED_DURING_INVENTORY');
+assert.equal(swapped.installed_version_code,null);
+assert.equal(swapped.android_release,null);
+assert(!JSON.stringify(swapped).includes('OTHER_SERIAL'));
+assert.equal(devices('List of devices attached\n-s\tdevice\n'),'ADB_DEVICE_LIST_UNKNOWN');
 calls=[];
 const absent=collect({argv:['--owner-read-only'],env:ack,run:fakeRunner([listed,''],calls)});
 assert.equal(absent.status,'NOT_INSTALLED_CLAIM_REQUIRES_OWNER_CONFIRMATION');

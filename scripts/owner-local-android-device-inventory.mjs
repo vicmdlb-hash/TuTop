@@ -26,16 +26,23 @@ function output(status, versionCode = null, androidRelease = null) {
 
 // Only the "List of devices attached" header and states matter.
 // Ignore device serials and any optional product/transport descriptors.
-export function parseConnectedDeviceState(raw) {
-  if (typeof raw !== 'string') return 'ADB_DEVICE_LIST_UNKNOWN';
+function parseConnectedDeviceTarget(raw) {
+  const fail = status => ({status, serial: null});
+  if (typeof raw !== 'string') return fail('ADB_DEVICE_LIST_UNKNOWN');
   const lines = raw.replace(/\r/g, '').split('\n').map(x => x.trim()).filter(Boolean);
-  if (lines.shift() !== 'List of devices attached') return 'ADB_DEVICE_LIST_UNKNOWN';
+  if (lines.shift() !== 'List of devices attached') return fail('ADB_DEVICE_LIST_UNKNOWN');
   const entries = lines.filter(x => !x.startsWith('* daemon ') && !x.startsWith('adb server '));
-  if (!entries.length) return 'NO_CONNECTED_DEVICE';
-  const matches = entries.map(x => x.match(/^\S+\s+(device|unauthorized|offline|recovery|sideload|bootloader)(?:\s|$)/));
-  if (matches.some(x => !x)) return 'ADB_DEVICE_LIST_UNKNOWN';
-  if (entries.length !== 1) return 'MULTIPLE_OR_UNREADY_DEVICES';
-  return matches[0][1] === 'device' ? 'ONE_DEVICE_READY' : 'DEVICE_NOT_AUTHORIZED_OR_READY';
+  if (!entries.length) return fail('NO_CONNECTED_DEVICE');
+  const matches = entries.map(x => x.match(/^([A-Za-z0-9][A-Za-z0-9_.:-]{0,255})\s+(device|unauthorized|offline|recovery|sideload|bootloader)(?:\s|$)/));
+  if (matches.some(x => !x)) return fail('ADB_DEVICE_LIST_UNKNOWN');
+  if (entries.length !== 1) return fail('MULTIPLE_OR_UNREADY_DEVICES');
+  return matches[0][2] === 'device'
+    ? {status: 'ONE_DEVICE_READY', serial: matches[0][1]}
+    : fail('DEVICE_NOT_AUTHORIZED_OR_READY');
+}
+
+export function parseConnectedDeviceState(raw) {
+  return parseConnectedDeviceTarget(raw).status;
 }
 
 export function parsePackageListing(raw) {
@@ -96,20 +103,26 @@ export function collectOwnerDeviceInventory({
     return r.stdout;
   };
   try {
-    const state = parseConnectedDeviceState(safeRun(['devices']));
-    if (state !== 'ONE_DEVICE_READY') return output(state);
-    const installed = parsePackageListing(safeRun(['shell', 'pm', 'list', 'packages', PACKAGE]));
+    const target = parseConnectedDeviceTarget(safeRun(['devices']));
+    if (target.status !== 'ONE_DEVICE_READY') return output(target.status);
+    // Bind every read to the same device selected at the start; never print its serial.
+    const deviceRun = args => safeRun(['-s', target.serial, ...args]);
+    const installed = parsePackageListing(deviceRun(['shell', 'pm', 'list', 'packages', PACKAGE]));
     if (installed === 'absent_claim_only') return output('NOT_INSTALLED_CLAIM_REQUIRES_OWNER_CONFIRMATION');
     if (installed !== 'present') return output('PACKAGE_INVENTORY_UNKNOWN');
-    const version = parseInstalledVersionCode(safeRun(['shell', 'dumpsys', 'package', PACKAGE]));
+    const version = parseInstalledVersionCode(deviceRun(['shell', 'dumpsys', 'package', PACKAGE]));
     if (version === null) return output('INSTALLED_VERSION_UNKNOWN');
     // The OS release is useful for R6 without another owner device session.
     // It is optional and cannot prevent verified installed-version reporting.
     let androidRelease = null;
     try {
       androidRelease = parseAndroidRelease(
-        safeRun(['shell', 'getprop', 'ro.build.version.release']));
+        deviceRun(['shell', 'getprop', 'ro.build.version.release']));
     } catch { /* Failed read remains unknown; never print raw output. */ }
+    const finalTarget = parseConnectedDeviceTarget(safeRun(['devices']));
+    if (finalTarget.status !== 'ONE_DEVICE_READY' || finalTarget.serial !== target.serial) {
+      return output('DEVICE_CHANGED_DURING_INVENTORY');
+    }
     return output('INSTALLED_VERSION_OBSERVED_REQUIRES_CERT_AND_OWNER_REVIEW',
       version, androidRelease);
   } catch {
