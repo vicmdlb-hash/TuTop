@@ -75,6 +75,20 @@ for (const key of syntheticKeys) {
 const email = redactTopiRemoteText('Escribe a vendedor@example.com');
 assert(!email.text?.includes('vendedor@example.com'));
 assert(email.redactions.includes('email'));
+// A long explicitly labelled credential must never leak its residual tail.
+const longSyntheticCredential = 'Z'.repeat(180) + 'TAILSYNTHETIC';
+for (const label of ['contraseña:', 'password=', 'clave secreta es']) {
+  for (const separator of [';', ',']) {
+    const value = redactTopiRemoteText(label + ' ' + longSyntheticCredential + separator + ' vendo libro');
+    assert.equal(value.text, '[credencial omitida]' + separator + ' vendo libro');
+    assert(value.redactions.includes('credential'));
+    assert(!value.text?.includes('TAILSYNTHETIC'));
+  }
+}
+const clippedCredential = redactTopiRemoteText('P'.repeat(1180) + ' password: ' + longSyntheticCredential, 1200);
+assert(clippedCredential.redactions.includes('credential'));
+assert(!clippedCredential.text?.includes('TAILSYNTHETIC'));
+assert(!clippedCredential.text?.includes('ZZZZ'));
 const product = 'Vendo iPhone 13 128GB, batería 88%';
 assert.equal(redactTopiRemoteText(product).text, product);
 console.log('PASS Topi privacy redaction synthetic API keys, email, and product-fact preservation');
