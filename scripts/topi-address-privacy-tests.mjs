@@ -8,6 +8,22 @@ const samples = [
   ['Entregar en avenida Juárez número 45', 'Juárez número 45'],
   ['Mi dirección es privada los Pinos 24, por favor', 'los Pinos 24'],
 ];
+// Long explicitly disclosed addresses must be redacted before clipping.
+const longSyntheticAddress = 'A'.repeat(140) + 'SUFIJOFICTICIO';
+for (const label of ['domicilio:', 'dirección=', 'dirección es']) {
+  for (const separator of [',', ';']) {
+    const value = redactTopiRemoteText(label + ' ' + longSyntheticAddress + separator + ' vendo libro');
+    assert.equal(value.text, '[domicilio omitido]' + separator + ' vendo libro');
+    assert(value.redactions.includes('address'));
+    assert(!value.text?.includes('SUFIJOFICTICIO'));
+  }
+}
+const longStreetAddress = redactTopiRemoteText('domicilio: calle Reforma 123 ' + longSyntheticAddress + '; vendo libro');
+assert.equal(longStreetAddress.text, '[domicilio omitido]; vendo libro');
+assert(longStreetAddress.redactions.includes('address'));
+const clippedLongAddress = redactTopiRemoteText('X'.repeat(880) + ' domicilio: ' + longSyntheticAddress, 900);
+assert(clippedLongAddress.redactions.includes('address'));
+assert(!clippedLongAddress.text?.includes('AAAA'));
 for (const [input, secret] of samples) {
   const output = redactTopiRemoteText(input);
   assert(!output.text?.includes(secret), `street address survived remote redaction: ${secret}`);
