@@ -8,8 +8,9 @@ export const NATIVE_PUSH_OPT_OUT_PREFIX = 'tutop.push.opt-out.v1.';
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 function safeKey(uid: string) {
-  const clean = String(uid || '').trim();
-  return /^[A-Za-z0-9:_-]{4,160}$/.test(clean) ? NATIVE_PUSH_OPT_OUT_PREFIX + clean : '';
+  // UID is an opaque account identity; do not coerce or normalize aliases.
+  return typeof uid === 'string' && /^[A-Za-z0-9:_-]{4,160}$/.test(uid) && uid === uid.trim()
+    ? NATIVE_PUSH_OPT_OUT_PREFIX + uid : '';
 }
 
 function availableStorage(storage?: StorageLike): StorageLike | null {
@@ -35,6 +36,8 @@ export function isNativePushOptedOut(uid: string, storage?: StorageLike): boolea
 
 /** Write then verify; failures must never be mistaken for durable consent. */
 export function setNativePushOptOut(uid: string, optedOut: boolean, storage?: StorageLike): boolean {
+  // Only an explicit boolean can alter the persisted consent marker.
+  if (typeof optedOut !== 'boolean') return false;
   const key = safeKey(uid);
   const target = availableStorage(storage);
   if (!key || !target) return false;

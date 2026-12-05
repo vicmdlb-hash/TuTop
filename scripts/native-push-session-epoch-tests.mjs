@@ -195,6 +195,24 @@ assert.equal(setNativePushOptOut('synthetic-A', false, pushStorage), true);
 assert.equal(pushMarkers.get(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A'), '0');
 assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), false);
 assert.equal(isNativePushOptedOut('synthetic-B', pushStorage), true, 'A opt-in cannot authorize B');
+// Padded/coerced identities must not read or overwrite another owner's consent.
+for (const malformed of [' synthetic-A', 'synthetic-A ', 'synthetic-A\n', { toString: () => 'synthetic-A' }, 1234]) {
+  const before = JSON.stringify([...pushMarkers]);
+  assert.equal(isNativePushOptedOut(malformed, pushStorage), true);
+  assert.equal(setNativePushOptOut(malformed, false, pushStorage), false);
+  assert.equal(setNativePushOptOut(malformed, true, pushStorage), false);
+  assert.equal(JSON.stringify([...pushMarkers]), before, 'invalid UID must not mutate consent storage');
+}
+for (const malformed of [undefined, null, 0, 1, '', 'false', {}, []]) {
+  const before = JSON.stringify([...pushMarkers]);
+  assert.equal(setNativePushOptOut('synthetic-A', malformed, pushStorage), false);
+  assert.equal(JSON.stringify([...pushMarkers]), before, 'invalid consent must not change existing opt-in');
+}
+assert.equal(setNativePushOptOut('synthetic-A', true, pushStorage), true);
+for (const malformed of [undefined, null, 0, '', 'false']) {
+  assert.equal(setNativePushOptOut('synthetic-A', malformed, pushStorage), false);
+  assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true, 'invalid consent must not enable push');
+}
 pushMarkers.delete(NATIVE_PUSH_OPT_OUT_PREFIX + 'synthetic-A');
 assert.equal(isNativePushOptedOut('synthetic-A', pushStorage), true, 'lost preference must require renewed opt-in');
 assert.equal(isNativePushOptedOut('invalid uid!', pushStorage), true);
