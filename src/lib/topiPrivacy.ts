@@ -80,10 +80,10 @@ export function redactTopiRemoteText(value: unknown, max = 1200): TopiRemoteText
   replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b/g, 'token', '[token omitido]');
 
   // Explicit password, access-key and PIN labels must not leak into future
-  // remote prompts, including multiword secrets. Consume the entire labelled
+  // remote prompts, including short and multiword secrets. Consume the entire labelled
   // segment before truncation; a fixed upper bound would expose a long secret's tail.
   // Keep the provider disabled.
-  replace(/\b(?:contrase(?:ñ|n)a|password|passcode|pin(?:\s+de\s+acceso)?|clave(?:\s+(?:de\s+acceso|secreta))?)\s*(?::|=|-|\bes\b)\s*[^,;]{4,}/giu,
+  replace(/\b(?:contrase(?:ñ|n)a|password|passcode|pin(?:\s+de\s+acceso)?|clave(?:\s+(?:de\s+acceso|secreta))?)\s*(?::|=|-|\bes\b)\s*[^,;\s][^,;]*/giu,
     'credential', '[credencial omitida]');
 
   // Explicit street addresses entered in free text are not safe for remote AI.

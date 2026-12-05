@@ -116,6 +116,19 @@ for (const [input, secret] of labeledCredentials) {
   assert(!output.text?.includes(secret), 'labeled credential must not be sent to remote AI');
   assert(output.redactions.includes('credential'), 'labeled credential must produce redaction evidence');
 }
+// Short explicitly labeled credentials must be removed regardless of length.
+for (const [input, expected] of [
+  ['password=xy; ayuda', '[credencial omitida]; ayuda'],
+  ['clave secreta es Z, ayuda', '[credencial omitida], ayuda'],
+  ['PIN:7; ayuda', '[credencial omitida]; ayuda'],
+  ['contraseña:abc', '[credencial omitida]'],
+]) {
+  const result = redactTopiRemoteText(input);
+  assert.equal(result.text, expected);
+  assert(result.redactions.includes('credential'));
+}
+assert.equal(redactTopiRemoteText('password: ; ayuda').text, 'password: ; ayuda',
+  'an empty labeled field must not consume unrelated text');
 const productUnchanged = 'Vendo router con clave WiFi impresa en la caja y 4 puertos';
 assert.equal(redactTopiRemoteText(productUnchanged).text, productUnchanged,
   'ordinary product description should not be mistaken for a disclosed credential');
