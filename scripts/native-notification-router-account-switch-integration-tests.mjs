@@ -105,6 +105,34 @@ function harness(initialUid = 'B') {
   await h.flush();
   assert.deepEqual(h.operations, [], 'A payload cannot enter account B');
 }
+// Identity matching must never turn a malformed/different UID into B.
+for (const malformed of [' B', 'B ', 'B\n', 42, { toString: () => 'B' }]) {
+  const h = harness('B');
+  h.send({ source: 'action', recipient_uid: malformed, chat_id: 'chat-b' });
+  await h.flush();
+  assert.deepEqual(h.operations, [], 'malformed recipient must not route or hydrate');
+}
+{
+  const h = harness('B');
+  h.backend.session = { uid: ' B' };
+  h.send({ source: 'action', recipient_uid: 'B', chat_id: 'chat-b' });
+  await h.flush();
+  assert.deepEqual(h.operations, [], 'nonexact cached identity must not route');
+}
+{
+  const h = harness('B');
+  h.state.user.id = 'B ';
+  h.send({ source: 'action', recipient_uid: 'B', chat_id: 'chat-b' });
+  await h.flush();
+  assert.deepEqual(h.operations, [], 'nonexact store identity must not route');
+}
+{
+  const h = harness('B');
+  h.backend.loadSnapshot = async () => ({ user: { id: ' B' } });
+  h.send({ source: 'action', recipient_uid: 'B', chat_id: 'chat-b' });
+  await h.flush();
+  assert.deepEqual(h.operations, ['chat:chat-b'], 'nonexact snapshot identity must not hydrate');
+}
 {
   const h = harness('B');
   h.backend.session = null;

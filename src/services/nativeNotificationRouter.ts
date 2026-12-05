@@ -15,9 +15,10 @@ function activeRecipientUid() {
   } catch { /* missing verified Auth must fail closed */ }
   // A cached FirebaseRestClient may still hold A after a separate client logs
   // in as B. Route only when it agrees with the canonical stored identity.
-  const cachedUid = String(onlineBackend.session?.uid || '').trim();
-  const canonicalUid = String(verifiedEmailBetaAuth.readSessionIdentity()?.uid || '').trim();
-  return cachedUid && cachedUid === canonicalUid ? canonicalUid : '';
+  const cachedUid = onlineBackend.session?.uid;
+  const canonicalUid = verifiedEmailBetaAuth.readSessionIdentity()?.uid;
+  return typeof cachedUid === 'string' && cachedUid.length > 0 && cachedUid === cachedUid.trim()
+    && cachedUid === canonicalUid ? cachedUid : '';
 }
 
 function recipientMatchesActiveSession(intent: NativeNotificationIntent) {
@@ -95,7 +96,7 @@ export function installNativeNotificationRouter() {
   window.addEventListener(NATIVE_NOTIFICATION_EVENT, ((event: CustomEvent<NativeNotificationIntent>) => {
     const intent = event.detail || { source: 'received' };
     if (!recipientMatchesActiveSession(intent)) return;
-    const expectedUid = String(intent.recipient_uid || '').trim();
+    const expectedUid = intent.recipient_uid || '';
     const expectedSessionGeneration = verifiedEmailBetaAuth.sessionGeneration();
     const expectedCanonicalSession = verifiedEmailBetaAuth.readSessionIdentity();
     if (!expectedCanonicalSession || expectedCanonicalSession.uid !== expectedUid) return;

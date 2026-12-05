@@ -109,7 +109,9 @@ function intentFromEvent(event: any, source: NativeNotificationIntent['source'])
     listing_id: String(data.listing_id || data.product_id || '').trim() || undefined,
     transaction_id: String(data.transaction_id || '').trim() || undefined,
     saved_search_id: String(data.saved_search_id || '').trim() || undefined,
-    recipient_uid: String(data.recipient_uid || '').trim() || undefined,
+    // Identity is opaque; never coerce a value or trim it into a different UID.
+    recipient_uid: typeof data.recipient_uid === 'string' && data.recipient_uid.length > 0
+      && data.recipient_uid === data.recipient_uid.trim() ? data.recipient_uid : undefined,
   };
 }
 

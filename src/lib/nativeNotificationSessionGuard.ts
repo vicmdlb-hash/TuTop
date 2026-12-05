@@ -6,7 +6,7 @@
  * Android devices, permissions or real push tokens.
  */
 function uid(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+  return typeof value === 'string' && value.length > 0 && value === value.trim() ? value : '';
 }
 
 export function canRouteNativeNotification(
