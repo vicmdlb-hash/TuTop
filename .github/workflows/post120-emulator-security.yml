@@ -96,6 +96,17 @@ jobs:
           --project demo-tutop-post120-rules
           "node --test --test-concurrency=1 tests/firestore.v2.guardian-gated-demo.test.mjs tests/firestore.v2.guardian-publication-demo.test.mjs"
 
+      - name: Guardian per-operation access budget boundary diagnostic (isolated demo only)
+        # Separate process/minimal rules; never replace the guardian suite or mask its failure.
+        if: ${{ !cancelled() && steps.prepare_v2_rules.outcome == 'success' }}
+        run: >
+          npx --yes firebase-tools@15.29.0 emulators:exec
+          --only firestore
+          --config firebase.guardian-demo.json
+          --project demo-tutop-post120-rules
+          "node --test --test-concurrency=1
+          tests/firestore.v2.guardian-access-budget-demo.test.mjs"
+
       - name: Prepare isolated account-erasure admission demo Rules (no staging/prod)
         id: prepare_erasure_demo
         # An unrelated guardian-test failure must not mask this independent safety gate.

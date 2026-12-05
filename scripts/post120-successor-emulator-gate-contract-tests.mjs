@@ -28,6 +28,11 @@ function workflowStep(name) {
   return workflow.slice(start, next >= 0 ? next : undefined);
 }
 assert.match(workflowStep('Prepare strict V2 Rules'), /id: prepare_v2_rules/);
+const budgetDiagnostic = workflowStep('Guardian per-operation access budget boundary diagnostic (isolated demo only)');
+assert.match(budgetDiagnostic, /if: \$\{\{ !cancelled\(\) && steps\.prepare_v2_rules\.outcome == 'success' \}\}/);
+assert.match(budgetDiagnostic, /--project demo-tutop-post120-rules/);
+assert.match(budgetDiagnostic, /tests\/firestore\.v2\.guardian-access-budget-demo\.test\.mjs/);
+assert.doesNotMatch(budgetDiagnostic, /continue-on-error|firebase deploy|--apply/);
 assert.match(workflowStep('Prepare isolated account-erasure admission demo Rules (no staging\/prod)'),
   /if: \$\{\{ !cancelled\(\) && steps\.prepare_v2_rules\.outcome == 'success' \}\}/);
 assert.match(workflowStep('Erasure admission freeze emulator challenge (synthetic; no admin apply)'),
