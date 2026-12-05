@@ -4,6 +4,49 @@ import { stripTypeScriptTypes } from 'node:module';
 import { topiRemoteProviderAudienceGate } from '../src/lib/topiAllAgesProviderGate.ts';
 import { redactTopiRemoteText } from '../src/lib/topiPrivacy.ts';
 
+import { TOPI_LAB_CANDIDATE, TOPI_LAB_MIN_FREE_BYTES, evaluateTopiLabDownloadPreflight, topiLabArtifactMetadataMatches } from '../src/lib/topiLocalModelLabPreflight.ts';
+const labConsent = { ...TOPI_LAB_CANDIDATE, accepted: true };
+const lab = { cancelled: false, consent: labConsent, network: 'wifi', metered: false, freeBytes: TOPI_LAB_MIN_FREE_BYTES };
+const acceptedLab = evaluateTopiLabDownloadPreflight(lab);
+assert.equal(acceptedLab.readyForLabPreparation, true);
+assert.equal(acceptedLab.reason, 'lab_preflight_pass');
+assert(Object.isFrozen(acceptedLab));
+assert(Object.isFrozen(TOPI_LAB_CANDIDATE));
+for (const [input, reason] of [
+  [null, 'invalid_input'],
+  [{ ...lab, cancelled: 'false' }, 'invalid_input'],
+  [{ ...lab, cancelled: true }, 'cancelled'],
+  [{ ...lab, consent: null }, 'explicit_consent_required'],
+  [{ ...lab, consent: { ...labConsent, accepted: 'true' } }, 'explicit_consent_required'],
+  [{ ...lab, consent: { ...labConsent, modelId: 'other/model' } }, 'candidate_mismatch'],
+  [{ ...lab, consent: { ...labConsent, revision: 'main' } }, 'candidate_mismatch'],
+  [{ ...lab, consent: { ...labConsent, filename: 'other.gguf' } }, 'candidate_mismatch'],
+  [{ ...lab, consent: { ...labConsent, bytes: 1 } }, 'candidate_mismatch'],
+  [{ ...lab, consent: { ...labConsent, sha256: 'a'.repeat(64) } }, 'candidate_mismatch'],
+  [{ ...lab, network: 'cellular' }, 'unmetered_wifi_required'],
+  [{ ...lab, network: 'unknown' }, 'unmetered_wifi_required'],
+  [{ ...lab, metered: true }, 'unmetered_wifi_required'],
+  [{ ...lab, metered: undefined }, 'unmetered_wifi_required'],
+  [{ ...lab, freeBytes: TOPI_LAB_MIN_FREE_BYTES - 1 }, 'insufficient_or_unknown_space'],
+  [{ ...lab, freeBytes: Infinity }, 'insufficient_or_unknown_space'],
+  [{ ...lab, freeBytes: String(TOPI_LAB_MIN_FREE_BYTES) }, 'insufficient_or_unknown_space'],
+]) {
+  const result = evaluateTopiLabDownloadPreflight(input);
+  assert.equal(result.readyForLabPreparation, false);
+  assert.equal(result.reason, reason);
+  assert.equal(result.downloadAuthorized, false);
+  assert.equal(result.inferenceAuthorized, false);
+  assert.equal(result.releaseApproved, false);
+}
+assert.equal(acceptedLab.downloadAuthorized, false);
+assert.equal(acceptedLab.inferenceAuthorized, false);
+assert.equal(acceptedLab.releaseApproved, false);
+assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes, TOPI_LAB_CANDIDATE.sha256), true);
+assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes - 1, TOPI_LAB_CANDIDATE.sha256), false);
+assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes, '0'.repeat(64)), false);
+console.log('PASS Topi LAB pinned artifact and explicit consent/network/storage preflight; no download/inference/release authority');
+
+
 // Current TuTop audience explicitly includes under13, 13–17 and adults.
 // A successful App Check token, staging environment flag or user-declared
 // age does NOT confer consent or contractual eligibility to Gemini Developer API.
