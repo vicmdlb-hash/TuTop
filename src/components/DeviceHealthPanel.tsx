@@ -13,9 +13,12 @@ type Snapshot = {
 };
 
 function pushReason(reason?: PushRegistrationReason | null) {
+  if (reason === 'user-opted-out') return 'registro desactivado por esta cuenta';
+  if (reason === 'preference-storage-unavailable') return 'preferencia local no disponible';
   if (reason === 'registered') return 'token registrado';
   if (reason === 'permission-not-granted') return 'permiso pendiente';
   if (reason === 'ownership-reconciliation-pending') return 'reconciliando cuenta anterior';
+  if (reason === 'push-app-check-unavailable') return 'App Check no disponible para push';
   if (reason === 'firebase-config-rejected') return 'configuración Firebase rechazada';
   if (reason === 'network-failure') return 'red insuficiente';
   if (reason === 'server-registration-failed') return 'registro con TuTop falló';
