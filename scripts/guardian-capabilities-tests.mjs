@@ -20,6 +20,15 @@ const denied = (decision, why) => {
   assert.equal(decision.reason, why);
 };
 
+// A caller must not mutate a later capability decision through a shared result.
+const firstAllowed = check('browse_approved', 'adult');
+firstAllowed.allowed = false;
+firstAllowed.reason = 'age_unverified';
+assert.deepEqual(check('browse_approved', 'adult'), { allowed: true, reason: 'approved' });
+const teenAllowed = check('direct_chat', 'teen_13_17', { guardian: guardian(['direct_chat']) });
+assert.notEqual(teenAllowed, firstAllowed);
+assert.deepEqual(teenAllowed, { allowed: true, reason: 'approved' });
+denied(check('direct_chat', 'under_13'), 'age_restricted');
 denied(check('direct_chat', 'unknown'), 'age_unverified');
 denied(check('publish_listing', 'adult', { age: null }), 'age_unverified');
 denied(check('direct_chat', 'adult', { age: age('adult', { revoked: true }) }), 'age_unverified');

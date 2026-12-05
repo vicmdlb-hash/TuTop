@@ -76,7 +76,7 @@ export type CapabilityDecision = {
 
 const DENIED = (reason: CapabilityDecision['reason']): CapabilityDecision =>
   ({ allowed: false, reason });
-const ALLOWED: CapabilityDecision = { allowed: true, reason: 'approved' };
+const ALLOWED = (): CapabilityDecision => ({ allowed: true, reason: 'approved' });
 const KNOWN_CAPABILITIES: ReadonlySet<Capability> = new Set([
   'browse_approved', 'publish_listing', 'direct_chat', 'make_offer',
   'share_personal_info', 'precise_location', 'topi_generative',
@@ -157,7 +157,7 @@ export function decideCapability(input: {
       || input.topi.audience !== 'all_ages') return DENIED('topi_runtime_unapproved');
   }
 
-  if (band === 'adult') return ALLOWED;
+  if (band === 'adult') return ALLOWED();
   if (band === 'teen_13_17') {
     // Mixed-age social commerce is opt-in at the trusted guardian boundary.
     // A mere age claim must not permit chat, listing, or offer access.
@@ -184,7 +184,7 @@ export function decideCapability(input: {
         return DENIED('requires_guardian_action');
     }
     if (capability === 'precise_location') return DENIED('age_restricted');
-    return ALLOWED;
+    return ALLOWED();
   }
 
   // Under 13: independent direct chat, offers, precise location and personal
@@ -194,7 +194,7 @@ export function decideCapability(input: {
     return DENIED('age_restricted');
   if (!trustedGuardian(uid, input.guardian || null, capability, nowMs))
     return DENIED('guardian_missing');
-  return ALLOWED;
+  return ALLOWED();
 }
 
 /**
