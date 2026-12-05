@@ -415,7 +415,9 @@ assert(!sender.includes('currentDocument: { exists: true }'), 'unsafe exists-onl
 assert(!sender.includes('detail.slice(0, 220)'), 'provider error body must be redacted');
 
 assert.match(native, /recipient_uid\?: string/);
-assert.match(native, /recipient_uid: String\(data\.recipient_uid \|\| ''\)/);
+assert.match(native, /recipient_uid: typeof data\.recipient_uid === 'string'/);
+assert.match(native, /data\.recipient_uid === data\.recipient_uid\.trim\(\) \? data\.recipient_uid : undefined/);
+assert.doesNotMatch(native, /recipient_uid: String\(data\.recipient_uid/);
 assert.match(native, /PENDING_PUSH_OWNERSHIP_RESET_KEY/);
 assert.match(native, /if \(pendingPushOwnershipReset\(\) \|\| nativePushOptedOut\(\)\) return;/,
   'stale FCM events must be blocked by pending owner reset OR user opt-out');
@@ -454,7 +456,11 @@ assert.equal(canRouteNativeNotification('   ', 'B', 'B'), false, 'blank recipien
 assert.equal(canRouteNativeNotification('A', 'B', 'B'), false, 'old A action cannot open under B');
 assert.equal(canRouteNativeNotification('B', undefined, 'B'), false, 'cached store identity without Auth is insufficient');
 assert.equal(canRouteNativeNotification('B', 'B', 'A'), false, 'stale A store cannot route under B Auth');
-assert.equal(canRouteNativeNotification(' B ', 'B', 'B'), true, 'normalized valid recipient remains eligible');
+assert.equal(canRouteNativeNotification(' B ', 'B', 'B'), false, 'noncanonical recipient must fail closed');
+assert.equal(canRouteNativeNotification('B', ' B', 'B'), false, 'nonexact authenticated identity must fail closed');
+assert.equal(canRouteNativeNotification('B', 'B', 'B '), false, 'nonexact cached identity must fail closed');
+assert.equal(canRouteNativeNotification(42, '42', '42'), false, 'numeric recipient must not be coerced');
+assert.equal(canApplyNativeNotificationSnapshot('B', 'B', 'B', ' B'), false, 'nonexact snapshot identity must not hydrate');
 
 assert.equal(canApplyNativeNotificationSnapshot('B', 'B', 'B', 'B'), true, 'matching B snapshot may hydrate');
 assert.equal(canApplyNativeNotificationSnapshot('A', 'B', 'B', 'A'), false, 'late A snapshot cannot hydrate B');
