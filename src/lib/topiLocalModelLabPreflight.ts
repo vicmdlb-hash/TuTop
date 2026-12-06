@@ -62,3 +62,56 @@ export function evaluateTopiLabDownloadPreflight(raw: unknown): Decision {
 export function topiLabArtifactMetadataMatches(bytes: unknown, sha256: unknown): boolean {
   return bytes === TOPI_LAB_CANDIDATE.bytes && sha256 === TOPI_LAB_CANDIDATE.sha256;
 }
+
+/**
+ * LAB-only post-transfer handoff contract. The native adapter must obtain
+ * session witnesses and the measured hash/length independently, not from
+ * downloaded metadata or a web request. Never accepts an arbitrary file path.
+ * This is not a downloader, deletion implementation or inference authority.
+ */
+type HandoffReason = 'invalid_handoff' | 'cancelled' | 'consent_revoked' |
+  'session_or_attempt_mismatch' | 'artifact_mismatch' | 'lab_artifact_review_ready';
+type HandoffDecision = Readonly<{
+  readyForLabArtifactReview: boolean;
+  discardAttemptTemporaryFile: boolean;
+  reason: HandoffReason;
+  downloadAuthorized: false;
+  inferenceAuthorized: false;
+  releaseApproved: false;
+}>;
+function handoffDecision(reason: HandoffReason): HandoffDecision {
+  const ready = reason === 'lab_artifact_review_ready';
+  return Object.freeze({
+    readyForLabArtifactReview: ready,
+    discardAttemptTemporaryFile: !ready,
+    reason,
+    downloadAuthorized: false,
+    inferenceAuthorized: false,
+    releaseApproved: false,
+  });
+}
+function validWitness(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
+    /^[A-Za-z0-9_-]+$/.test(value);
+}
+export function evaluateTopiLabArtifactHandoff(raw: unknown): HandoffDecision {
+  const input = record(raw);
+  if (!input || typeof input.cancelled !== 'boolean' ||
+      typeof input.consentStillActive !== 'boolean') return handoffDecision('invalid_handoff');
+  if (input.cancelled) return handoffDecision('cancelled');
+  if (!input.consentStillActive) return handoffDecision('consent_revoked');
+  const started = record(input.started);
+  const current = record(input.current);
+  const artifact = record(input.artifact);
+  if (!started || !current || !artifact ||
+      !validWitness(started.sessionWitness) || !validWitness(current.sessionWitness) ||
+      !validWitness(started.attemptId) || !validWitness(current.attemptId) ||
+      !validWitness(artifact.attemptId)) return handoffDecision('invalid_handoff');
+  if (started.sessionWitness !== current.sessionWitness ||
+      started.attemptId !== current.attemptId ||
+      started.attemptId !== artifact.attemptId) return handoffDecision('session_or_attempt_mismatch');
+  if (!topiLabArtifactMetadataMatches(artifact.measuredBytes, artifact.measuredSha256)) {
+    return handoffDecision('artifact_mismatch');
+  }
+  return handoffDecision('lab_artifact_review_ready');
+}

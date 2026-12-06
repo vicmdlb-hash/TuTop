@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { topiRemoteProviderAudienceGate } from '../src/lib/topiAllAgesProviderGate.ts';
 import { redactTopiRemoteText } from '../src/lib/topiPrivacy.ts';
 
-import { TOPI_LAB_CANDIDATE, TOPI_LAB_MIN_FREE_BYTES, evaluateTopiLabDownloadPreflight, topiLabArtifactMetadataMatches } from '../src/lib/topiLocalModelLabPreflight.ts';
+import { TOPI_LAB_CANDIDATE, TOPI_LAB_MIN_FREE_BYTES, evaluateTopiLabDownloadPreflight, topiLabArtifactMetadataMatches, evaluateTopiLabArtifactHandoff } from '../src/lib/topiLocalModelLabPreflight.ts';
 const labConsent = { ...TOPI_LAB_CANDIDATE, accepted: true };
 const lab = { cancelled: false, consent: labConsent, network: 'wifi', metered: false, freeBytes: TOPI_LAB_MIN_FREE_BYTES };
 const acceptedLab = evaluateTopiLabDownloadPreflight(lab);
@@ -45,6 +45,48 @@ assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes, TOPI_LAB_C
 assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes - 1, TOPI_LAB_CANDIDATE.sha256), false);
 assert.equal(topiLabArtifactMetadataMatches(TOPI_LAB_CANDIDATE.bytes, '0'.repeat(64)), false);
 console.log('PASS Topi LAB pinned artifact and explicit consent/network/storage preflight; no download/inference/release authority');
+
+const handoff = {
+  cancelled: false, consentStillActive: true,
+  started: { sessionWitness: 'synthetic-session-1', attemptId: 'attempt-1' },
+  current: { sessionWitness: 'synthetic-session-1', attemptId: 'attempt-1' },
+  artifact: { attemptId: 'attempt-1', measuredBytes: TOPI_LAB_CANDIDATE.bytes,
+    measuredSha256: TOPI_LAB_CANDIDATE.sha256 },
+};
+const reviewed = evaluateTopiLabArtifactHandoff(handoff);
+assert.equal(reviewed.readyForLabArtifactReview, true);
+assert.equal(reviewed.discardAttemptTemporaryFile, false);
+assert.equal(reviewed.reason, 'lab_artifact_review_ready');
+for (const [input, reason] of [
+  [null, 'invalid_handoff'],
+  [{ ...handoff, cancelled: 'false' }, 'invalid_handoff'],
+  [{ ...handoff, cancelled: true }, 'cancelled'],
+  [{ ...handoff, consentStillActive: false }, 'consent_revoked'],
+  [{ ...handoff, consentStillActive: 'true' }, 'invalid_handoff'],
+  [{ ...handoff, current: { ...handoff.current, sessionWitness: 'other-session' } }, 'session_or_attempt_mismatch'],
+  [{ ...handoff, current: { ...handoff.current, attemptId: 'attempt-2' } }, 'session_or_attempt_mismatch'],
+  [{ ...handoff, artifact: { ...handoff.artifact, attemptId: 'attempt-2' } }, 'session_or_attempt_mismatch'],
+  [{ ...handoff, started: { ...handoff.started, sessionWitness: '' } }, 'invalid_handoff'],
+  [{ ...handoff, artifact: { ...handoff.artifact, attemptId: '../file' } }, 'invalid_handoff'],
+  [{ ...handoff, artifact: { ...handoff.artifact, measuredBytes: TOPI_LAB_CANDIDATE.bytes - 1 } }, 'artifact_mismatch'],
+  [{ ...handoff, artifact: { ...handoff.artifact, measuredSha256: '0'.repeat(64) } }, 'artifact_mismatch'],
+  [{ ...handoff, artifact: { ...handoff.artifact, measuredBytes: String(TOPI_LAB_CANDIDATE.bytes) } }, 'artifact_mismatch'],
+]) {
+  const decision = evaluateTopiLabArtifactHandoff(input);
+  assert.equal(decision.readyForLabArtifactReview, false);
+  assert.equal(decision.discardAttemptTemporaryFile, true);
+  assert.equal(decision.reason, reason);
+  assert.equal(decision.downloadAuthorized, false);
+  assert.equal(decision.inferenceAuthorized, false);
+  assert.equal(decision.releaseApproved, false);
+  assert(Object.isFrozen(decision));
+}
+assert.equal(reviewed.downloadAuthorized, false);
+assert.equal(reviewed.inferenceAuthorized, false);
+assert.equal(reviewed.releaseApproved, false);
+assert(Object.isFrozen(reviewed));
+console.log('PASS Topi LAB artifact handoff 14 cases: stale session/attempt, cancellation, consent and measured integrity; no native IO or runtime authority');
+
 
 
 // Current TuTop audience explicitly includes under13, 13–17 and adults.
