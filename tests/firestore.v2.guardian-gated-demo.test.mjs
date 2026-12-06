@@ -586,3 +586,85 @@ test('verified adult with server-vetted active recipient can create a message', 
   await seedChat({ vetted: true });
   await withGuardianCoverage('adult-message-create', () => assertSucceeds(createMessage(verifiedContext(env, 'buyer').firestore())));
 });
+
+// R124: full canonical counteroffer batch, including seller rate accounting.
+// Synthetic fixtures only. Keep real client-equivalent writes and all mandatory
+// rules; an unexpected denial must fail, not be converted into a passing probe.
+async function seedGuardianCounteroffer({ revoked = false, locked = false, blocked = false } = {}) {
+  await seed('teen_13_17', 'adult', grant(['make_offer'], { active: !revoked }));
+  await seedChat({ vetted: true });
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'offers/offer-parent'), {
+      listing_id: 'listing', chat_id: 'chat-buyer-listing',
+      buyer_id: 'buyer', seller_id: 'seller', created_by: 'buyer',
+      amount_mxn: 300, status: 'pending', expires_at: future(),
+      created_at: now(), updated_at: now(),
+    });
+    await updateDoc(doc(db, 'chats/chat-buyer-listing'), { current_offer_id: 'offer-parent' });
+    if (locked) await setDoc(doc(db, 'listing_reservation_locks/listing'), {
+      listing_id: 'listing', transaction_id: 'tx-fixture', buyer_id: 'buyer',
+      seller_id: 'seller', created_at: now(), updated_at: now(),
+    });
+    if (blocked) await setDoc(doc(db, 'user_blocks/buyer/targets/seller'), {
+      blocker_uid: 'buyer', blocked_uid: 'seller', created_at: now(),
+    });
+  });
+}
+function guardianCounterofferBatch(db) {
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'offers/offer-counter'), {
+    listing_id: 'listing', chat_id: 'chat-buyer-listing',
+    buyer_id: 'buyer', seller_id: 'seller', created_by: 'seller',
+    amount_mxn: 290, status: 'pending', parent_offer_id: 'offer-parent',
+    expires_at: future(), created_at: now(), updated_at: now(),
+  });
+  batch.update(doc(db, 'offers/offer-parent'), {
+    status: 'countered', counter_offer_id: 'offer-counter', updated_at: now(),
+  });
+  batch.update(doc(db, 'chats/chat-buyer-listing'), {
+    current_offer_id: 'offer-counter', updated_at: now(),
+  });
+  batch.set(doc(db, 'rate_limits/seller-offer_create'), {
+    uid: 'seller', action: 'offer_create', window_start: now(), count: 1, updated_at: now(),
+  });
+  return batch.commit();
+}
+async function assertGuardianCounterofferState(committed) {
+  // Read the entire atomic outcome through the isolated fixture authority;
+  // client read permissions must not hide a partial write from this assertion.
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    const [parent, child, thread, rate] = await Promise.all([
+      getDoc(doc(db, 'offers/offer-parent')),
+      getDoc(doc(db, 'offers/offer-counter')),
+      getDoc(doc(db, 'chats/chat-buyer-listing')),
+      getDoc(doc(db, 'rate_limits/seller-offer_create')),
+    ]);
+    assert.equal(parent.data()?.status, committed ? 'countered' : 'pending');
+    assert.equal(parent.data()?.counter_offer_id, committed ? 'offer-counter' : undefined);
+    assert.equal(child.exists(), committed);
+    if (committed) {
+      assert.equal(child.data()?.parent_offer_id, 'offer-parent');
+      assert.equal(child.data()?.status, 'pending');
+      assert.equal(child.data()?.created_by, 'seller');
+    }
+    assert.equal(thread.data()?.current_offer_id, committed ? 'offer-counter' : 'offer-parent');
+    assert.equal(rate.exists(), committed);
+    if (committed) assert.equal(rate.data()?.count, 1);
+  });
+}
+test('guardian-approved teen buyer and adult seller can commit a full atomic counteroffer', async () => {
+  await seedGuardianCounteroffer();
+  const db = verifiedContext(env, 'seller').firestore();
+  await withGuardianCoverage('guardian-counteroffer-positive', () => assertSucceeds(guardianCounterofferBatch(db)));
+  await assertGuardianCounterofferState(true);
+});
+for (const condition of ['revoked', 'locked', 'blocked']) {
+  test('guardian counteroffer denies ' + condition + ' with no partial write', async () => {
+    await seedGuardianCounteroffer({ [condition]: true });
+    const db = verifiedContext(env, 'seller').firestore();
+    await assertFails(guardianCounterofferBatch(db));
+    await assertGuardianCounterofferState(false);
+  });
+}
