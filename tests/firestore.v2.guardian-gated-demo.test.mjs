@@ -120,28 +120,19 @@ async function seedChat({
     }));
 }
 
-/*
- * Run the same full positive teen/guardian offer permission check before
- * negative-case probes accumulate emulator-side state. No rules, payloads,
- * permissions, negative expectations or assertions are changed. The test
- * still FAILS on any PERMISSION_DENIED. Firebase emulator issue #10518
- * documents service-call errors disguised as permission denials on large
- * rulesets; test ordering is a diagnostic isolation, NOT a product fix or
- * proof of production correctness.
- */
-test('teen with current guardian make_offer grant can submit an offer', async () => {
-  await seed('teen_13_17', 'adult', grant(['make_offer']));
-  await seedChat({ vetted: true });
+ // Coverage is cumulative in this synthetic emulator, not proof of causality.
+async function withGuardianCoverage(operation, run) {
   try {
-    await assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore()));
+    return await run();
   } catch (error) {
     // Diagnostic is confined to the disposable DEMO emulator. Keep this
     // positive contract failing on denial; never print real auth or user data.
     const url = `http://${hostname}:${Number(portRaw || 8080)}/emulator/v1/projects/${process.env.GCLOUD_PROJECT}:ruleCoverage`;
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      if (!response.ok) throw new Error('COVERAGE_HTTP_ERROR');
       const report = await response.text();
-      console.error('GUARDIAN_OFFER_DEMO_RULE_COVERAGE_STATUS', response.status);
+      console.error('GUARDIAN_DEMO_RULE_COVERAGE_STATUS', response.status);
       // Inspect ONLY the relevant offer-create source lines; never dump
       // full rule expressions, raw test documents, paths or auth credentials.
       const coverage = JSON.parse(report);
@@ -150,7 +141,8 @@ test('teen with current guardian make_offer grant can submit an offer', async ()
       const rulesLines = rules.split('\n');
       const offerLine = rulesLines.findIndex(line => line.includes('match /offers/{offerId} {')) + 1;
       const rateLimitLine = rulesLines.findIndex(line => line.includes('match /rate_limits/')) + 1;
-      if (!offerLine) throw new Error('GUARDIAN_OFFER_DEMO_COVERAGE_ANCHOR_MISSING');
+      const chatLine = rulesLines.findIndex(line => line.includes('match /chats/{chatId} {')) + 1;
+      if (!offerLine || !chatLine) throw new Error('GUARDIAN_OFFER_DEMO_COVERAGE_ANCHOR_MISSING');
       const near = (line, anchor, before, after) =>
         anchor > 0 && line >= anchor - before && line <= anchor + after;
       const relevant = [];
@@ -158,7 +150,7 @@ test('teen with current guardian make_offer grant can submit an offer', async ()
         if (!node || typeof node !== 'object') return;
         const line = node.sourcePosition?.line;
         if (Number.isInteger(line)
-          && (near(line, offerLine, 6, 90) || near(line, rateLimitLine, 6, 60))
+          && (near(line, offerLine, 6, 90) || near(line, rateLimitLine, 6, 60) || near(line, chatLine, 6, 110))
           && Array.isArray(node.values) && node.values.length) {
           const summary = JSON.stringify(node.values);
           relevant.push({
@@ -186,9 +178,10 @@ test('teen with current guardian make_offer grant can submit an offer', async ()
       const areas = {
         offer: { nodes: 0, errorNodes: 0, deniedNodes: 0 },
         rate: { nodes: 0, errorNodes: 0, deniedNodes: 0 },
+        chat: { nodes: 0, errorNodes: 0, deniedNodes: 0 },
       };
       for (const item of relevant) {
-        const area = near(item.line, rateLimitLine, 6, 60) ? 'rate' : 'offer';
+        const area = near(item.line, rateLimitLine, 6, 60) ? 'rate' : near(item.line, chatLine, 6, 110) ? 'chat' : 'offer';
         const stats = areas[area];
         stats.nodes += 1;
         stats.errorNodes += item.error ? 1 : 0;
@@ -205,14 +198,29 @@ test('teen with current guardian make_offer grant can submit an offer', async ()
         .sort((a, b) => b.errors - a.errors || b.denies - a.denies
           || a.line - b.line || a.column - b.column)
         .slice(0, 45);
-      console.error('GUARDIAN_OFFER_DEMO_RULE_COVERAGE_DYNAMIC',
-        JSON.stringify({ offerLine, rateLimitLine: rateLimitLine || null,
+      console.error('GUARDIAN_DEMO_RULE_COVERAGE_DYNAMIC',
+        JSON.stringify({ operation, cumulative: true, offerLine, chatLine, rateLimitLine: rateLimitLine || null,
           areas, distinctPositions: grouped.size, highSignal }));
     } catch {
-      console.error('GUARDIAN_OFFER_DEMO_RULE_COVERAGE_UNAVAILABLE');
+      console.error('GUARDIAN_DEMO_RULE_COVERAGE_UNAVAILABLE', operation);
     }
     throw error;
   }
+}
+
+/*
+ * Run the same full positive teen/guardian offer permission check before
+ * negative-case probes accumulate emulator-side state. No rules, payloads,
+ * permissions, negative expectations or assertions are changed. The test
+ * still FAILS on any PERMISSION_DENIED. Firebase emulator issue #10518
+ * documents service-call errors disguised as permission denials on large
+ * rulesets; test ordering is a diagnostic isolation, NOT a product fix or
+ * proof of production correctness.
+ */
+test('teen with current guardian make_offer grant can submit an offer', async () => {
+  await seed('teen_13_17', 'adult', grant(['make_offer']));
+  await seedChat({ vetted: true });
+  await withGuardianCoverage('teen-offer-first', () => assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore())));
 });
 
 // R99: stress the EXACT positive make_offer/guardian contract on freshly cleared
@@ -223,7 +231,7 @@ for (const round of [2, 3, 4, 5, 6]) {
   test(`teen authorized make_offer is stable across fresh isolated fixture rounds ${round}/6`, async () => {
     await seed('teen_13_17', 'adult', grant(['make_offer']));
     await seedChat({ vetted: true });
-    await assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore()));
+    await withGuardianCoverage('teen-offer-round-' + round, () => assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore())));
   });
 }
 
@@ -234,7 +242,7 @@ for (const round of [2, 3, 4, 5, 6]) {
 test('adult with current vetted pair can make an offer without guardian approval', async () => {
   await seed('adult', 'adult');
   await seedChat({ vetted: true });
-  await assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore()));
+  await withGuardianCoverage('adult-offer', () => assertSucceeds(createOffer(verifiedContext(env, 'buyer').firestore())));
 });
 
 // R102: the linked chat's trusted PAIR clearance is mandatory to authorize an
@@ -349,7 +357,7 @@ test('guardian-authorized offer denies stale listing lock and recovers when unlo
   const db = verifiedContext(env, 'buyer').firestore();
   await assertFails(createOffer(db));
   await env.withSecurityRulesDisabled(async ctx => deleteDoc(doc(ctx.firestore(), lockPath)));
-  await assertSucceeds(createOffer(db));
+  await withGuardianCoverage('offer-after-lock-removal', () => assertSucceeds(createOffer(db)));
 });
 
 // A comparison probe for the SAME offer_create counter rules, without age,
@@ -392,7 +400,7 @@ test('teen verified age alone cannot enable stranger chat', async () => {
 
 test('teen requires a current, capability-specific trusted guardian grant for chat', async () => {
   await seed('teen_13_17', 'adult', grant(['direct_chat']));
-  await assertSucceeds(createChat(verifiedContext(env, 'buyer').firestore()));
+  await withGuardianCoverage('teen-chat-create', () => assertSucceeds(createChat(verifiedContext(env, 'buyer').firestore())));
 });
 
 test('teen age alone is insufficient to create an offer', async () => {
@@ -576,21 +584,5 @@ test('unvetted historical chat and message are not visible to a child', async ()
 test('verified adult with server-vetted active recipient can create a message', async () => {
   await seed('adult');
   await seedChat({ vetted: true });
-  try {
-    await assertSucceeds(createMessage(verifiedContext(env, 'buyer').firestore()));
-  } catch (error) {
-    // Synthetic demo project only. Inspect the official local emulator
-    // expression report to differentiate access-call exhaustion vs failed
-    // predicates. Never log real account records or auth tokens.
-    const url = `http://${hostname}:${Number(portRaw || 8080)}/emulator/v1/projects/${process.env.GCLOUD_PROJECT}:ruleCoverage`;
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
-      const report = await response.text();
-      console.error('GUARDIAN_DEMO_RULE_COVERAGE_STATUS', response.status);
-      console.error('GUARDIAN_DEMO_RULE_COVERAGE_TAIL', report.slice(-9500));
-    } catch (coverageError) {
-      console.error('GUARDIAN_DEMO_COVERAGE_UNAVAILABLE', String(coverageError));
-    }
-    throw error;
-  }
+  await withGuardianCoverage('adult-message-create', () => assertSucceeds(createMessage(verifiedContext(env, 'buyer').firestore())));
 });
