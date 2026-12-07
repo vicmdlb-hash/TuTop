@@ -14,8 +14,8 @@ import java.util.function.BooleanSupplier;
  */
 public final class TopiLabArtifactVerifier {
     private TopiLabArtifactVerifier() {}
-    private static final long PINNED_BYTES = 491400032L;
-    private static final String PINNED_SHA256 =
+    static final long PINNED_BYTES = 491400032L;
+    static final String PINNED_SHA256 =
         "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db";
     public enum Result { MATCH, INVALID_INPUT, CANCELLED, SIZE_MISMATCH, HASH_MISMATCH, READ_FAILED }
 

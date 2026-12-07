@@ -73,7 +73,8 @@ jobs:
           set -euo pipefail
           lab_dir="$(mktemp -d)"
           trap 'rm -rf "$lab_dir"' EXIT
-          javac --release 8 -d "$lab_dir" native-lab/topi/TopiLabArtifactVerifier.java native-lab/topi/TopiLabArtifactVerifierTest.java
+          javac --release 8 -d "$lab_dir" native-lab/topi/TopiLabArtifactVerifier.java native-lab/topi/TopiLabArtifactVerifierTest.java native-lab/topi/TopiLabTemporaryArtifact.java native-lab/topi/TopiLabTemporaryArtifactTest.java
           java -cp "$lab_dir" tutop.lab.topi.TopiLabArtifactVerifierTest
+          java -cp "$lab_dir" tutop.lab.topi.TopiLabTemporaryArtifactTest
       - name: Verify source checks did not change package manifests
         run: git diff --exit-code -- package.json package-lock.json
