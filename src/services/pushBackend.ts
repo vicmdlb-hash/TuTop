@@ -50,11 +50,15 @@ export const pushBackend = {
     const uid = client.currentSession!.uid;
     const assertOwner = currentPushOwnerGuard(client);
     const plan = planNativePushCleanup(uid, entry);
-    assertOwner();
-    if (!isOriginalSession()) throw Error('PUSH_OWNER_SESSION_CHANGED');
-    await client.setDocument(plan.path, { active: false, updated_at: new Date().toISOString() }, plan.options);
-    assertOwner();
-    if (!isOriginalSession()) throw Error('PUSH_OWNER_SESSION_CHANGED');
+    const assertAction = () => {
+      assertOwner();
+      if (!isOriginalSession()) throw Error('PUSH_OWNER_SESSION_CHANGED');
+    };
+    assertAction();
+    await client.setDocument(plan.path, { active: false, updated_at: new Date().toISOString() }, {
+      ...plan.options, beforeDispatch: assertAction,
+    });
+    assertAction();
   },
 
   async registerDeviceToken(
@@ -124,7 +128,7 @@ export const pushBackend = {
     await client.setDocument(
       `device_tokens/${id}`,
       { active: false, updated_at: new Date().toISOString() },
-      { merge: true, exists: true },
+      { merge: true, exists: true, beforeDispatch: assertOwner },
     );
     assertOwner();
   },
@@ -179,8 +183,8 @@ export const pushBackend = {
     const existing = await client.getDocument<any>(`notification_receipts/${id}`);
     assertOwner();
     const payload = { owner_uid: uid, notification_id: notificationId, read_at: now, updated_at: now, ...(existing ? {} : { created_at: now }) };
-    if (existing) await client.setDocument(`notification_receipts/${id}`, payload, { merge: true });
-    else await client.setDocument(`notification_receipts/${id}`, payload, { exists: false });
+    if (existing) await client.setDocument(`notification_receipts/${id}`, payload, { merge: true, beforeDispatch: assertOwner });
+    else await client.setDocument(`notification_receipts/${id}`, payload, { exists: false, beforeDispatch: assertOwner });
     // A completed network write can race a logout or same-UID re-login.
     // Never report this receipt as completed by the superseded session.
     assertOwner();
