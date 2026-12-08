@@ -25,7 +25,7 @@ function harness() {
   let session = null;
   let privateEmail = '';
   const calls = [];
-  let commitError, sendError, authHttpError, commitWait, deleteWait, signupWait, sendWait, lookupWait, signInWait, updateWait, profileWait, statusWait, profileMissing=false, lookupVerified=true, lookupEmail='a@example.test', refreshUid='u1';
+  let commitError, sendError, authHttpError, commitWait, deleteWait, signupWait, sendWait, lookupWait, signInWait, updateWait, profileWait, statusWait, profileMissing=false, lookupVerified=true, lookupEmail='a@example.test', refreshUid='u1', refreshOverride=null, lookupError=null;
   class Client {
     get currentSession() { return session && {...session}; }
     persistSession(value) { session = value; }
@@ -58,6 +58,7 @@ function harness() {
     if(url.includes('accounts:delete') && deleteWait) await deleteWait;
     if(url.includes('sendOobCode') && sendWait) await sendWait;
     if(url.includes('accounts:lookup') && lookupWait) await lookupWait;
+    if(url.includes('accounts:lookup') && lookupError) return {ok:false,status:400,text:async()=>JSON.stringify({error:{message:lookupError}})};
     if(url.includes('accounts:signInWithPassword') && signInWait) await signInWait;
     if(url.includes('accounts:update') && updateWait) await updateWait;
     if(url.includes('sendOobCode') && sendError) throw new Error(sendError);
@@ -66,7 +67,7 @@ function harness() {
     }
     let data = url.includes('accounts:lookup') ? {users:[{localId:'u1',email:lookupEmail,emailVerified:lookupVerified}]} :
       url.includes('accounts:update') ? {localId:'u1',email:body.email,idToken:'migrated-token',refreshToken:'migrated-refresh',expiresIn:'3600'} :
-      url.includes('securetoken') ? {user_id:refreshUid,id_token:'renewed',refresh_token:'r2',expires_in:'3600'} :
+      url.includes('securetoken') ? (refreshOverride ?? {user_id:refreshUid,id_token:'renewed',refresh_token:'r2',expires_in:'3600'}) :
       {localId:'u1',idToken:'token',refreshToken:'r1',expiresIn:'3600'};
     return {ok:true,text:async()=>JSON.stringify(data)};
   };
@@ -75,7 +76,7 @@ function harness() {
   const isFirebaseRequestTimeout = (error) => error?.message === 'FIREBASE_REQUEST_TIMEOUT' || error?.code === 'FIREBASE_REQUEST_TIMEOUT';
   const js=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,'')).replace('export const verifiedEmailBetaAuth','const verifiedEmailBetaAuth');
   const auth=new Function('FirebaseRestClient','getFirebaseConfig','getNativeAppCheckToken','normalizeMexicoPhone','phoneAliasEmail','fetch','firebaseFetch','readFirebaseResponseText','isFirebaseRequestTimeout','nationalVerificationIndicators','nationalAcademicMetadata','validateBetaAcademicCatalog','INSTITUTIONS','CAMPUSES',js+'; return verifiedEmailBetaAuth;')(Client,()=>({apiKey:'test',projectId:'test'}),async()=>null,normalizeMexicoPhone,phoneAliasEmail,fetch,firebaseFetch,readFirebaseResponseText,isFirebaseRequestTimeout,nationalVerificationIndicators,nationalAcademicMetadata,validateBetaAcademicCatalog,INSTITUTIONS,CAMPUSES);
-  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
+  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set refreshOverride(v){refreshOverride=v;},set lookupError(v){lookupError=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
 }
 const profile={nombre:'Tester',facultad:'Campus',institution_id:'uatx',institution_name:'Universidad Autónoma de Tlaxcala',campus_id:'uatx-riberena',campus_name:'Campus Ribereña'};
 const replacementSession={uid:'u2',idToken:'newer-B-token',refreshToken:'newer-B-refresh',expiresAt:Date.now()+600000,phone:''};
@@ -386,6 +387,38 @@ const tests = [
      await assert.rejects(h.auth.refreshVerificationStatus(),/AUTH_UID_MISMATCH/);
      assert.deepEqual(h.session,original,
        'invalid Secure Token response must not replace the canonical A session');
+   }
+ }],
+ ['malformed forced refresh preserves canonical credentials',async()=>{
+   const good={user_id:'u1',id_token:'renewed',refresh_token:'r2',expires_in:'3600'};
+   for(const change of [{id_token:undefined},{id_token:''},{id_token:' '},{id_token:'x'.repeat(16385)},{expires_in:undefined},{expires_in:'0'},{expires_in:'NaN'},{expires_in:'1e100'},{refresh_token:null},{refresh_token:''},{refresh_token:42}]){
+     const h=harness(); await h.auth.register('a@example.test','password123',profile);
+     const original={...h.session}; h.refreshOverride={...good,...change};
+     await assert.rejects(h.auth.refreshVerificationStatus(),/AUTH_REFRESH_RESPONSE_INVALID/);
+     assert.deepEqual(h.session,original);
+     assert.equal(h.calls.some(c=>c.kind==='setDocument'),false);
+   }
+ }],
+ ['late verification link does not refresh newer owner or logged-out session',async()=>{
+   for(const successor of [null,replacementSession,{...replacementSession,uid:'u1'}]){
+     const h=harness(); await h.auth.register('a@example.test','password123',profile);
+     let release; h.updateWait=new Promise(r=>release=r);
+     const pending=h.auth.applyVerificationLink('https://example.test/auth?mode=verifyEmail&oobCode=synthetic-code');
+     await waitForCall(h,'accounts:update'); h.session=successor&&{...successor}; release();
+     await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+     assert.deepEqual(h.session,successor);
+     assert.equal(h.calls.some(c=>String(c.kind).includes('accounts:lookup')),false);
+   }
+ }],
+ ['late lookup or expired-token failure cannot force-refresh successor session',async()=>{
+   for(const error of [null,'INVALID_ID_TOKEN']){
+     const h=harness(); await h.auth.register('a@example.test','password123',profile);
+     let release; h.lookupWait=new Promise(r=>release=r); h.lookupError=error;
+     const pending=h.auth.refreshVerificationStatus(); await waitForCall(h,'accounts:lookup');
+     h.session={...replacementSession}; release();
+     await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+     assert.deepEqual(h.session,replacementSession);
+     assert.equal(h.calls.some(c=>String(c.kind).includes('securetoken')),false);
    }
  }],
  ['successful verification refreshes signed token',async()=>{
