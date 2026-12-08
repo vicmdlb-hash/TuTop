@@ -252,10 +252,12 @@ async function migrateLegacySessionToEmail(session: CompatibleSession, emailInpu
     throw new Error('AUTH_UID_MISMATCH');
   }
   const next = persistCompatibleSession(data, email, false, session.phone);
+  const migrationGeneration = authGeneration;
   let verificationEmailSent = true;
   try {
     await identityRequest('accounts:sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: next.idToken });
   } catch { verificationEmailSent = false; }
+  assertSessionUnchanged(migrationGeneration, next.uid, next.refreshToken);
   return { uid: data.localId, email, emailVerified: false, verificationEmailSent } satisfies VerifiedEmailBetaStatus;
 }
 
@@ -470,14 +472,21 @@ export const verifiedEmailBetaAuth = {
   async resendVerificationEmail() {
     const stored = readCompatibleSession();
     if (!stored?.idToken) throw new Error('AUTH_REQUIRED');
+    const generation = authGeneration;
+    const assertCurrent = () => assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     try {
       await identityRequest('accounts:sendOobCode', { requestType: 'VERIFY_EMAIL', idToken: stored.idToken });
-      await syncAuthStatus(stored.uid, stored.emailVerified === true, 'VERIFICATION_EMAIL_SENT');
-      return true;
     } catch (error) {
+      assertCurrent();
       await syncAuthStatus(stored.uid, stored.emailVerified === true, 'VERIFICATION_EMAIL_SEND_FAILED');
+      assertCurrent();
       throw error;
     }
+    // A delayed send or diagnostic must not report success for another account.
+    assertCurrent();
+    await syncAuthStatus(stored.uid, stored.emailVerified === true, 'VERIFICATION_EMAIL_SENT');
+    assertCurrent();
+    return true;
   },
 
   async recordDiagnostic(code: Extract<AuthStatusCode, 'VERIFICATION_CHECK_FAILED' | 'AUTH_SYNC_FAILED'>) {
