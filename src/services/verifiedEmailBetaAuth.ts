@@ -175,12 +175,23 @@ async function forceRefreshStoredSession(expectedGeneration = authGeneration) {
   // malformed or cross-UID result cannot silently replace the canonical UID.
   if (typeof data?.user_id !== 'string' || data.user_id !== stored.uid)
     throw new Error('AUTH_UID_MISMATCH');
+  // Match the REST client's malformed-response guard. Never replace a valid
+  // session with missing credentials or an unusable expiry from a 2xx body.
+  const expiresIn = Number(data?.expires_in);
+  const expiresAt = Date.now() + expiresIn * 1000;
+  if (typeof data?.id_token !== 'string' || !data.id_token.trim()
+    || data.id_token.length > 16_384 || !Number.isFinite(expiresIn)
+    || expiresIn <= 0 || !Number.isSafeInteger(expiresAt)
+    || (data.refresh_token !== undefined && (typeof data.refresh_token !== 'string'
+      || !data.refresh_token.trim() || data.refresh_token.length > 16_384))) {
+    throw new Error('AUTH_REFRESH_RESPONSE_INVALID');
+  }
   const next: CompatibleSession = {
     ...stored,
     uid: stored.uid,
     idToken: data.id_token,
     refreshToken: data.refresh_token || originalRefreshToken,
-    expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
+    expiresAt,
   };
   return persistCanonicalSession(next);
 }
@@ -442,11 +453,16 @@ export const verifiedEmailBetaAuth = {
     const oobCode = String(parsed.searchParams.get('oobCode') || '').trim();
     if (oobCode.length < 8 || oobCode.length > 4096) throw new Error('AUTH_LINK_REQUIRED');
 
+    const generation = authGeneration;
     const response = await identityRequest('accounts:update', { oobCode }) as AuthPayload;
+    // A one-time link may complete after logout or an independent client login.
+    // Do not refresh or report verification for the successor account.
+    assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     if (!response?.localId || response.localId !== stored.uid) {
       throw new Error('AUTH_UID_MISMATCH');
     }
     const current = await this.refreshVerificationStatus();
+    if (authGeneration !== generation || current.uid !== stored.uid) throw new Error('AUTH_SESSION_CHANGED');
     if (!current.emailVerified) throw new Error('EMAIL_VERIFICATION_PENDING');
     return current;
   },
@@ -477,6 +493,8 @@ export const verifiedEmailBetaAuth = {
     if (!stored?.idToken) throw new Error('AUTH_REQUIRED');
     const lookup = await identityRequest('accounts:lookup', { idToken: stored.idToken }).catch(async (error) => {
       if (!/INVALID_ID_TOKEN|TOKEN_EXPIRED/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      // An expired A lookup must not cause a refresh of a newer B session.
+      assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
       stored = await forceRefreshStoredSession(generation);
       return identityRequest('accounts:lookup', { idToken: stored.idToken });
     });
@@ -487,6 +505,8 @@ export const verifiedEmailBetaAuth = {
     const evidence = nationalVerificationIndicators(user, stored.uid);
     if (user.localId !== stored.uid) throw new Error('AUTH_UID_MISMATCH');
     const verified = evidence.emailVerified;
+    // Check the original owner BEFORE forceRefresh reads canonical storage.
+    assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     if (verified) stored = await forceRefreshStoredSession(generation);
     assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     const normalizedUserEmail = String(user.email).toLowerCase();
