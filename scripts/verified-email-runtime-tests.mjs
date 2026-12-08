@@ -26,6 +26,8 @@ function harness() {
   let privateEmail = '';
   const calls = [];
   let commitError, sendError, authHttpError, commitWait, deleteWait, signupWait, sendWait, lookupWait, signInWait, updateWait, profileWait, statusWait, profileMissing=false, lookupVerified=true, lookupEmail='a@example.test', refreshUid='u1', refreshOverride=null, lookupError=null, identityOverride=null;
+  let appCheckWait, privateReadWait, privateDispatch;
+  let appCheckStarted=false, privateReadStarted=false;
   class Client {
     get currentSession() { return session && {...session}; }
     persistSession(value) { session = value; }
@@ -34,10 +36,16 @@ function harness() {
     async commit(writes) { calls.push({kind:'commit',writes}); if(commitWait) await commitWait; if(commitError) throw new Error(commitError); }
     async getDocument(path) {
       if(profileWait) await profileWait;
-      if(String(path).startsWith('user_private/')) return {data:{uid:'u1',telefono:'+522461234567',auth_mode:'phone_password_beta',...(privateEmail?{institutional_email:privateEmail}:{})}};
+      if(String(path).startsWith('user_private/')) {
+        privateReadStarted=true;
+        if(privateReadWait) await privateReadWait;
+        return {data:{uid:'u1',telefono:'+522461234567',auth_mode:'phone_password_beta',...(privateEmail?{institutional_email:privateEmail}:{})}};
+      }
       return profileMissing ? null : {data:{uid:'u1'}};
     }
     async setDocument(path,data,options) {
+      if(String(path).startsWith('user_private/') && privateDispatch) privateDispatch();
+      options?.beforeDispatch?.();
       calls.push({kind:'setDocument',path,data,options});
       if(statusWait && String(path).startsWith('auth_status/')) await statusWait;
       if(data?.institutional_email) privateEmail=String(data.institutional_email);
@@ -76,8 +84,8 @@ function harness() {
   const readFirebaseResponseText = async (response) => response.text();
   const isFirebaseRequestTimeout = (error) => error?.message === 'FIREBASE_REQUEST_TIMEOUT' || error?.code === 'FIREBASE_REQUEST_TIMEOUT';
   const js=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,'')).replace('export const verifiedEmailBetaAuth','const verifiedEmailBetaAuth');
-  const auth=new Function('FirebaseRestClient','getFirebaseConfig','getNativeAppCheckToken','normalizeMexicoPhone','phoneAliasEmail','fetch','firebaseFetch','readFirebaseResponseText','isFirebaseRequestTimeout','nationalVerificationIndicators','nationalAcademicMetadata','validateBetaAcademicCatalog','INSTITUTIONS','CAMPUSES',js+'; return verifiedEmailBetaAuth;')(Client,()=>({apiKey:'test',projectId:'test'}),async()=>null,normalizeMexicoPhone,phoneAliasEmail,fetch,firebaseFetch,readFirebaseResponseText,isFirebaseRequestTimeout,nationalVerificationIndicators,nationalAcademicMetadata,validateBetaAcademicCatalog,INSTITUTIONS,CAMPUSES);
-  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set refreshOverride(v){refreshOverride=v;},set identityOverride(v){identityOverride=v;},set lookupError(v){lookupError=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
+  const auth=new Function('FirebaseRestClient','getFirebaseConfig','getNativeAppCheckToken','normalizeMexicoPhone','phoneAliasEmail','fetch','firebaseFetch','readFirebaseResponseText','isFirebaseRequestTimeout','nationalVerificationIndicators','nationalAcademicMetadata','validateBetaAcademicCatalog','INSTITUTIONS','CAMPUSES',js+'; return verifiedEmailBetaAuth;')(Client,()=>({apiKey:'test',projectId:'test'}),async()=>{appCheckStarted=true;if(appCheckWait)await appCheckWait;return null;},normalizeMexicoPhone,phoneAliasEmail,fetch,firebaseFetch,readFirebaseResponseText,isFirebaseRequestTimeout,nationalVerificationIndicators,nationalAcademicMetadata,validateBetaAcademicCatalog,INSTITUTIONS,CAMPUSES);
+  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set refreshOverride(v){refreshOverride=v;},set identityOverride(v){identityOverride=v;},set appCheckWait(v){appCheckWait=v;},get appCheckStarted(){return appCheckStarted;},set privateReadWait(v){privateReadWait=v;},get privateReadStarted(){return privateReadStarted;},set privateDispatch(v){privateDispatch=v;},set lookupError(v){lookupError=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
 }
 const profile={nombre:'Tester',facultad:'Campus',institution_id:'uatx',institution_name:'Universidad Autónoma de Tlaxcala',campus_id:'uatx-riberena',campus_name:'Campus Ribereña'};
 const replacementSession={uid:'u2',idToken:'newer-B-token',refreshToken:'newer-B-refresh',expiresAt:Date.now()+600000,phone:''};
@@ -469,6 +477,48 @@ const tests = [
        assert.deepEqual(h.session,replacementSession);
        assert.equal(h.calls.some(c=>c.kind==='commit'||c.kind==='setDocument'||/accounts:(delete|update|sendOobCode|lookup)/.test(c.kind)),false);
      }
+   }
+ }],
+ ['stale legacy sign-in cannot dispatch email mutation',async()=>{
+   for(const successor of [replacementSession,{...replacementSession,uid:'u1'}]){
+     const h=harness(); let release;
+     h.signInWait=new Promise(r=>release=r);
+     const pending=h.auth.recoverLegacyPhoneAccount('2461234567','password123','legacy@example.test');
+     await waitForCall(h,'accounts:signInWithPassword'); h.session={...successor}; release();
+     await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+     assert.deepEqual(h.session,successor);
+     assert.equal(h.calls.some(c=>/accounts:(update|sendOobCode)/.test(c.kind)),false);
+   }
+ }],
+ ['stale migration or verification link cannot dispatch after AppCheck wait',async()=>{
+   for(const mode of ['migration','link']){
+     const h=harness();
+     h.session={uid:'u1',idToken:'old-token',refreshToken:'old-refresh',expiresAt:Date.now()+600000,phone:'+522461234567'};
+     let release; h.appCheckWait=new Promise(r=>release=r);
+     const pending=mode==='migration'?h.auth.migrateCurrentLegacySession('legacy@example.test'):h.auth.applyVerificationLink('https://example.test/auth?mode=verifyEmail&oobCode=synthetic-code');
+     for(let i=0;i<30&&!h.appCheckStarted;i++) await new Promise(r=>setImmediate(r));
+     assert.equal(h.appCheckStarted,true);
+     h.session={...replacementSession}; release();
+     await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+     assert.deepEqual(h.session,replacementSession);
+     assert.equal(h.calls.some(c=>/accounts:update/.test(c.kind)),false);
+   }
+ }],
+ ['private email sync cannot write after owner changes at read or dispatch boundary',async()=>{
+   for(const boundary of ['read','dispatch']){
+     const h=harness();
+     h.session={uid:'u1',idToken:'old-token',refreshToken:'old-refresh',expiresAt:Date.now()+600000,email:'a@example.test',phone:''};
+     let release;
+     if(boundary==='read') h.privateReadWait=new Promise(r=>release=r);
+     else h.privateDispatch=()=>{h.session={...replacementSession};};
+     const pending=h.auth.refreshVerificationStatus();
+     if(boundary==='read'){
+       for(let i=0;i<30&&!h.privateReadStarted;i++) await new Promise(r=>setImmediate(r));
+       assert.equal(h.privateReadStarted,true); h.session={...replacementSession}; release();
+     }
+     await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+     assert.deepEqual(h.session,replacementSession);
+     assert.equal(h.calls.some(c=>c.kind==='setDocument'),false);
    }
  }],
  ['successful verification refreshes signed token',async()=>{
