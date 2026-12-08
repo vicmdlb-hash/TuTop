@@ -89,6 +89,7 @@ const backendSource=fs.readFileSync('src/services/pushBackend.ts','utf8').replac
   const fakeModule = { exports: {} };
   let canonical = { uid:'A', refreshToken:'a-r1' };
   let switchDuringWrite = false;
+  let beforeFakeDispatch = null;
   let failReceiptQuery = false;
   let switchOnReceiptFailure = false;
   const actualReceiptWrites = [];
@@ -120,6 +121,10 @@ const backendSource=fs.readFileSync('src/services/pushBackend.ts','utf8').replac
       return [];
     }
     async setDocument(path, payload, options) {
+      // Model the await boundary inside the real Firestore REST client, before
+      // its beforeDispatch callback and before any network write.
+      if (beforeFakeDispatch) beforeFakeDispatch();
+      options?.beforeDispatch?.();
       if (path.startsWith('device_tokens/')) {
         deviceEvents.push('write');
         deviceWrites.push({ path, payload, options });
@@ -250,6 +255,31 @@ const backendSource=fs.readFileSync('src/services/pushBackend.ts','utf8').replac
   deviceEvents=[];
   await deviceBackend.registerDeviceToken(token,'android','0.9.2-beta.0',()=>true,hooks);
   assert.deepEqual(deviceEvents,['intent','write'],'unknown response must not synthesize a receipt');
+  // A stale action may expire while authentication/AppCheck is awaiting,
+  // even if the same UID and refresh token remain current.
+  deviceVersion=version; missingDeviceVersion=false;
+  for (const operation of ['cleanup-owner','cleanup-action','unregister','receipt']) {
+    canonical={uid:'synthetic-A',refreshToken:'synthetic-session'};
+    if(operation==='receipt') canonical={uid:'A',refreshToken:'a-r1'};
+    let actionCurrent=true;
+    beforeFakeDispatch=()=>{
+      if(operation==='cleanup-action') actionCurrent=false;
+      else canonical={uid:canonical.uid,refreshToken:'replacement-session'};
+    };
+    const writes=deviceWrites.length, reads=actualReceiptWrites.length;
+    const pending=operation.startsWith('cleanup')?deviceBackend.deactivateConfirmedNativeRecord(receipt,()=>actionCurrent)
+      :operation==='unregister'?deviceBackend.unregisterDeviceToken(token,'android')
+      :deviceBackend.markNotificationRead('A-notice');
+    await assert.rejects(pending,/PUSH_OWNER_SESSION_CHANGED/);
+    assert.equal(deviceWrites.length,writes,'stale operation must not dispatch device write');
+    assert.equal(actualReceiptWrites.length,reads,'stale operation must not dispatch receipt write');
+    beforeFakeDispatch=null;
+  }
+  canonical={uid:'synthetic-A',refreshToken:'synthetic-session'};
+  await deviceBackend.unregisterDeviceToken(token,'android');
+  assert.equal(deviceWrites.at(-1).payload.active,false);
+  assert.equal(deviceWrites.at(-1).options.exists,true);
+  console.log('PASS push cleanup, unregister and receipts enforce pre-dispatch session/action fences');
   console.log('PASS actual pushBackend synthetic exact-version cleanup and receipt ordering');
 }
 
@@ -261,7 +291,7 @@ assert(receiptWrite.includes('assertOwner();\n    const payload'));
 const unregister=backendSource.slice(backendSource.indexOf('async unregisterDeviceToken('),backendSource.indexOf('async loadTrustedNotifications('));
 assert(!unregister.includes('getDocument(`device_tokens/${id}`)'),
   'logout must not pre-GET a missing token under strict owner-only Rules');
-assert(unregister.includes('{ merge: true, exists: true }'),
+assert(unregister.includes('{ merge: true, exists: true, beforeDispatch: assertOwner }'),
   'logout must use an exists-only update so it cannot create a token document');
 assert(unregister.includes('await client.setDocument('),
   'logout requires an acknowledged server write before reporting success');
