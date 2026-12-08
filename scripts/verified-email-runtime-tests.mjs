@@ -421,6 +421,42 @@ const tests = [
      assert.equal(h.calls.some(c=>String(c.kind).includes('securetoken')),false);
    }
  }],
+ ['late verification resend cannot report success or failure for successor session',async()=>{
+   for(const successor of [null,replacementSession,{...replacementSession,uid:'u1'}]){
+     for(const sendError of [null,'NETWORK_FAILED']){
+       const h=harness();
+       h.session={uid:'u1',idToken:'old-id',refreshToken:'old-refresh',expiresAt:Date.now()+600000,email:'a@example.test',phone:''};
+       let release; h.sendWait=new Promise(r=>release=r); h.sendError=sendError;
+       const pending=h.auth.resendVerificationEmail();
+       await waitForCall(h,'sendOobCode'); h.session=successor&&{...successor}; release();
+       await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+       assert.deepEqual(h.session,successor);
+       assert.equal(h.calls.some(c=>c.kind==='setDocument'),false);
+     }
+   }
+ }],
+ ['resend diagnostic completing after owner switch cannot return stale success',async()=>{
+   const h=harness();
+   h.session={uid:'u1',idToken:'old-id',refreshToken:'old-refresh',expiresAt:Date.now()+600000,email:'a@example.test',phone:''};
+   let release; h.statusWait=new Promise(r=>release=r);
+   const pending=h.auth.resendVerificationEmail();
+   await waitForCall(h,'setDocument'); h.session={...replacementSession}; release();
+   await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+   assert.deepEqual(h.session,replacementSession);
+ }],
+ ['legacy migration email completion cannot report an obsolete session',async()=>{
+   for(const successor of [null,replacementSession,{...replacementSession,uid:'u1'}]){
+     for(const sendError of [null,'NETWORK_FAILED']){
+       const h=harness();
+       h.session={uid:'u1',idToken:'legacy-token',refreshToken:'legacy-r1',expiresAt:Date.now()+600000,phone:'+522461234567'};
+       let release; h.sendWait=new Promise(r=>release=r); h.sendError=sendError;
+       const pending=h.auth.migrateCurrentLegacySession('legacy@example.test');
+       await waitForCall(h,'sendOobCode'); h.session=successor&&{...successor}; release();
+       await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
+       assert.deepEqual(h.session,successor);
+     }
+   }
+ }],
  ['successful verification refreshes signed token',async()=>{
    const h=harness(); await h.auth.register('a@example.test','password123',profile);
    assert.equal((await h.auth.refreshVerificationStatus()).emailVerified,true);
