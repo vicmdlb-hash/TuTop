@@ -25,7 +25,7 @@ function harness() {
   let session = null;
   let privateEmail = '';
   const calls = [];
-  let commitError, sendError, authHttpError, commitWait, deleteWait, signupWait, sendWait, lookupWait, signInWait, updateWait, profileWait, statusWait, profileMissing=false, lookupVerified=true, lookupEmail='a@example.test', refreshUid='u1', refreshOverride=null, lookupError=null;
+  let commitError, sendError, authHttpError, commitWait, deleteWait, signupWait, sendWait, lookupWait, signInWait, updateWait, profileWait, statusWait, profileMissing=false, lookupVerified=true, lookupEmail='a@example.test', refreshUid='u1', refreshOverride=null, lookupError=null, identityOverride=null;
   class Client {
     get currentSession() { return session && {...session}; }
     persistSession(value) { session = value; }
@@ -69,6 +69,7 @@ function harness() {
       url.includes('accounts:update') ? {localId:'u1',email:body.email,idToken:'migrated-token',refreshToken:'migrated-refresh',expiresIn:'3600'} :
       url.includes('securetoken') ? (refreshOverride ?? {user_id:refreshUid,id_token:'renewed',refresh_token:'r2',expires_in:'3600'}) :
       {localId:'u1',idToken:'token',refreshToken:'r1',expiresIn:'3600'};
+    if(identityOverride && /accounts:(signUp|signInWithPassword|update)/.test(url)) data=identityOverride;
     return {ok:true,text:async()=>JSON.stringify(data)};
   };
   const firebaseFetch = fetch;
@@ -76,7 +77,7 @@ function harness() {
   const isFirebaseRequestTimeout = (error) => error?.message === 'FIREBASE_REQUEST_TIMEOUT' || error?.code === 'FIREBASE_REQUEST_TIMEOUT';
   const js=stripTypeScriptTypes(source.replace(/^import .*;\n/gm,'')).replace('export const verifiedEmailBetaAuth','const verifiedEmailBetaAuth');
   const auth=new Function('FirebaseRestClient','getFirebaseConfig','getNativeAppCheckToken','normalizeMexicoPhone','phoneAliasEmail','fetch','firebaseFetch','readFirebaseResponseText','isFirebaseRequestTimeout','nationalVerificationIndicators','nationalAcademicMetadata','validateBetaAcademicCatalog','INSTITUTIONS','CAMPUSES',js+'; return verifiedEmailBetaAuth;')(Client,()=>({apiKey:'test',projectId:'test'}),async()=>null,normalizeMexicoPhone,phoneAliasEmail,fetch,firebaseFetch,readFirebaseResponseText,isFirebaseRequestTimeout,nationalVerificationIndicators,nationalAcademicMetadata,validateBetaAcademicCatalog,INSTITUTIONS,CAMPUSES);
-  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set refreshOverride(v){refreshOverride=v;},set lookupError(v){lookupError=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
+  return {auth,calls,get session(){return session;},set session(v){session=v;},set commitError(v){commitError=v;},set sendError(v){sendError=v;},set authHttpError(v){authHttpError=v;},set commitWait(v){commitWait=v;},set deleteWait(v){deleteWait=v;},set signupWait(v){signupWait=v;},set sendWait(v){sendWait=v;},set lookupWait(v){lookupWait=v;},set lookupVerified(v){lookupVerified=v;},set lookupEmail(v){lookupEmail=v;},set refreshUid(v){refreshUid=v;},set refreshOverride(v){refreshOverride=v;},set identityOverride(v){identityOverride=v;},set lookupError(v){lookupError=v;},set signInWait(v){signInWait=v;},set updateWait(v){updateWait=v;},set profileWait(v){profileWait=v;},set profileMissing(v){profileMissing=v;},set statusWait(v){statusWait=v;}};
 }
 const profile={nombre:'Tester',facultad:'Campus',institution_id:'uatx',institution_name:'Universidad Autónoma de Tlaxcala',campus_id:'uatx-riberena',campus_name:'Campus Ribereña'};
 const replacementSession={uid:'u2',idToken:'newer-B-token',refreshToken:'newer-B-refresh',expiresAt:Date.now()+600000,phone:''};
@@ -454,6 +455,19 @@ const tests = [
        await waitForCall(h,'sendOobCode'); h.session=successor&&{...successor}; release();
        await assert.rejects(pending,/AUTH_SESSION_CHANGED/);
        assert.deepEqual(h.session,successor);
+     }
+   }
+ }],
+ ['malformed identity success never replaces session or starts profile or migration',async()=>{
+   const valid={localId:'u1',idToken:'token',refreshToken:'r1',expiresIn:'3600'};
+   const invalid=[{localId:undefined},{localId:'a/b'},{localId:'..'},{localId:'x'.repeat(129)},{idToken:''},{idToken:'a b'},{refreshToken:null},{refreshToken:'x'.repeat(16385)},{expiresIn:undefined},{expiresIn:'0'},{expiresIn:'1e100'}];
+   for(const mode of ['register','login','legacy']){
+     for(const patch of invalid){
+       const h=harness(); h.session={...replacementSession}; h.identityOverride={...valid,...patch};
+       const pending=mode==='register'?h.auth.register('a@example.test','password123',profile):mode==='login'?h.auth.login('a@example.test','password123'):h.auth.recoverLegacyPhoneAccount('2461234567','password123','legacy@example.test');
+       await assert.rejects(pending,/AUTH_SESSION_RESPONSE_INVALID/);
+       assert.deepEqual(h.session,replacementSession);
+       assert.equal(h.calls.some(c=>c.kind==='commit'||c.kind==='setDocument'||/accounts:(delete|update|sendOobCode|lookup)/.test(c.kind)),false);
      }
    }
  }],
