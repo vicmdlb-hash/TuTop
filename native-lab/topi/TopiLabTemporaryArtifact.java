@@ -25,6 +25,50 @@ public final class TopiLabTemporaryArtifact {
             TopiLabArtifactVerifier.PINNED_BYTES, TopiLabArtifactVerifier.PINNED_SHA256);
     }
 
+    /** Trusted native caller supplies a locally obtained admission witness.
+     * It must bind fresh session/attempt, consent, Wi-Fi and storage checks.
+     * This LAB seam owns the opened stream, never selects a URL, starts a
+     * download or grants inference. Caller must enforce blocking IO timeouts.
+     */
+    @FunctionalInterface
+    public interface StreamFactory {
+        InputStream open() throws IOException;
+    }
+
+    public static Result stageGuardedPinnedAndDiscard(File privateDirectory, StreamFactory factory,
+            BooleanSupplier admissionCurrent, BooleanSupplier cancelled) {
+        return stageGuardedAndDiscard(privateDirectory, factory, admissionCurrent, cancelled,
+            TopiLabArtifactVerifier.PINNED_BYTES, TopiLabArtifactVerifier.PINNED_SHA256);
+    }
+
+    static Result stageGuardedAndDiscard(File privateDirectory, StreamFactory factory,
+            BooleanSupplier admissionCurrent, BooleanSupplier cancelled,
+            long expectedBytes, String expectedHash) {
+        if (privateDirectory == null || factory == null || admissionCurrent == null || cancelled == null ||
+            expectedBytes <= 0 || expectedHash == null || !expectedHash.matches("[0-9a-f]{64}"))
+            return Result.INVALID_INPUT;
+        BooleanSupplier stop = () -> cancelled.getAsBoolean() || !admissionCurrent.getAsBoolean();
+        try {
+            if (!privateDirectory.isDirectory()) return Result.INVALID_INPUT;
+            if (stop.getAsBoolean()) return Result.CANCELLED;
+            Result result;
+            try (InputStream opened = factory.open()) {
+                if (opened == null) return Result.INVALID_INPUT;
+                if (stop.getAsBoolean()) return Result.CANCELLED;
+                result = stageAndDiscard(privateDirectory, opened, stop, expectedBytes, expectedHash);
+            } catch (IOException | RuntimeException ex) {
+                return Result.IO_FAILED;
+            }
+            // Recheck after stream closure and owned-file cleanup. A stale
+            // session cannot publish a successful LAB result. Do not mask a
+            // cleanup failure with a later cancellation.
+            if (result == Result.VERIFIED_AND_DISCARDED && stop.getAsBoolean()) return Result.CANCELLED;
+            return result;
+        } catch (RuntimeException ex) {
+            return Result.IO_FAILED;
+        }
+    }
+
     // Fixture seam remains package-private; the public method pins both values.
     static Result stageAndDiscard(File privateDirectory, InputStream source,
                                   BooleanSupplier cancelled, long expectedBytes, String expectedHash) {
