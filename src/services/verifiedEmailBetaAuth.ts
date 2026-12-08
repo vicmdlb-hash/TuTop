@@ -489,8 +489,9 @@ export const verifiedEmailBetaAuth = {
 
   async refreshVerificationStatus(): Promise<VerifiedEmailBetaStatus> {
     const generation = authGeneration;
-    let stored = readCompatibleSession();
-    if (!stored?.idToken) throw new Error('AUTH_REQUIRED');
+    const initial = readCompatibleSession();
+    if (!initial?.idToken) throw new Error('AUTH_REQUIRED');
+    let stored: CompatibleSession = initial;
     const lookup = await identityRequest('accounts:lookup', { idToken: stored.idToken }).catch(async (error) => {
       if (!/INVALID_ID_TOKEN|TOKEN_EXPIRED/i.test(error instanceof Error ? error.message : String(error))) throw error;
       // An expired A lookup must not cause a refresh of a newer B session.
