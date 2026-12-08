@@ -24,7 +24,11 @@ service cloud.firestore {
     match /budget_probe/{id} {
       allow create: if request.auth != null && request.auth.uid == 'budget-buyer'
         && ((id == 'ten' && (${checks(10)}))
-         || (id == 'eleven' && (${checks(11)})));
+         || (id == 'eleven' && (${checks(11)}))
+         || (id == 'nine-plus-lock' && (${checks(9)})
+           && !exists(/databases/$(database)/documents/budget_fixture/lock))
+         || (id == 'ten-plus-lock' && (${checks(10)})
+           && !exists(/databases/$(database)/documents/budget_fixture/lock)));
       allow read, update, delete: if false;
     }
     match /budget_counter/{uid} {
@@ -74,4 +78,42 @@ test('eleven distinct exists calls plus counter write fail atomically', async ()
     assert.equal((await getDoc(doc(db, 'budget_probe/eleven'))).exists(), false);
     assert.equal((await getDoc(doc(db, 'budget_counter/budget-buyer'))).exists(), false);
   });
+});
+
+// Compare a missing negative lock lookup against the positive-read budget.
+// All fixtures are synthetic and isolated; no application rules are edited.
+async function seedLock() {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'budget_fixture/lock'), { present: true });
+  });
+}
+async function assertAtomicOutcome(id, present) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    assert.equal((await getDoc(doc(db, 'budget_probe/' + id))).exists(), present);
+    assert.equal((await getDoc(doc(db, 'budget_counter/budget-buyer'))).exists(), present);
+  });
+}
+test('nine positive reads plus absent lock fit the access budget', async () => {
+  await assertSucceeds(probe('nine-plus-lock'));
+});
+test('ten positive reads plus absent lock exceed the access budget', async () => {
+  await assertFails(probe('ten-plus-lock'));
+});
+test('existing lock denies even below the access budget', async () => {
+  await seedLock();
+  await assertFails(probe('nine-plus-lock'));
+});
+test('nine positive reads plus absent lock allow both atomic writes', async () => {
+  await assertSucceeds(atomicProbe('nine-plus-lock'));
+  await assertAtomicOutcome('nine-plus-lock', true);
+});
+test('ten positive reads plus absent lock deny both atomic writes', async () => {
+  await assertFails(atomicProbe('ten-plus-lock'));
+  await assertAtomicOutcome('ten-plus-lock', false);
+});
+test('existing lock denies both atomic writes below the access budget', async () => {
+  await seedLock();
+  await assertFails(atomicProbe('nine-plus-lock'));
+  await assertAtomicOutcome('nine-plus-lock', false);
 });
