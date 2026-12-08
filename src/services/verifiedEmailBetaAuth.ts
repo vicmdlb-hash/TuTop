@@ -92,11 +92,15 @@ async function readJson(response: Response) {
   return data;
 }
 
-async function identityRequest(endpoint: string, body: Record<string, unknown>) {
+async function identityRequest(endpoint: string, body: Record<string, unknown>, beforeDispatch?: () => void) {
   const config = getFirebaseConfig();
+  const headers = await authHeaders();
+  // App Check may await native work. Recheck the caller's witness at the
+  // final dispatch boundary, before a remote account mutation starts.
+  beforeDispatch?.();
   const response = await firebaseFetch(`https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${encodeURIComponent(config.apiKey)}`, {
     method: 'POST',
-    headers: await authHeaders(),
+    headers,
     body: JSON.stringify(body),
   });
   return readJson(response);
@@ -238,36 +242,42 @@ async function syncAuthStatus(uid: string, emailVerified: boolean, code: AuthSta
   }, { merge: true }).catch(() => undefined);
 }
 
-async function synchronizePrivateEmail(uid: string, email: string) {
+async function synchronizePrivateEmail(uid: string, email: string, assertCurrent: () => void) {
+  assertCurrent();
   const client = sessionClient();
   const privateIdentity = await client.getDocument<Record<string, unknown>>(`user_private/${uid}`);
+  assertCurrent();
   if (!privateIdentity) throw new Error('PRIVATE_IDENTITY_MISSING');
   const currentEmail = String(privateIdentity.data.institutional_email || '').trim().toLowerCase();
   if (currentEmail === email) return;
   await client.setDocument(`user_private/${uid}`, {
     institutional_email: email,
     updated_at: new Date().toISOString(),
-  }, { merge: true });
+  }, { merge: true, beforeDispatch: assertCurrent });
+  assertCurrent();
 }
 
 async function migrateLegacySessionToEmail(session: CompatibleSession, emailInput: string, expectedGeneration: number, expectedCanonicalSession: CompatibleSession | null) {
   const email = normalizeEmail(emailInput);
+  // Check both before dispatch and after the response. A stale legacy login
+  // must not start an account email change on behalf of an obsolete owner.
+  const assertExpected = () => {
+    const current = readCompatibleSession();
+    const sameCanonical = expectedCanonicalSession
+      ? Boolean(current
+        && current.uid === expectedCanonicalSession.uid
+        && current.idToken === expectedCanonicalSession.idToken
+        && current.refreshToken === expectedCanonicalSession.refreshToken)
+      : current === null;
+    if (authGeneration !== expectedGeneration || !sameCanonical) throw new Error('AUTH_SESSION_CHANGED');
+  };
+  assertExpected();
   const data = await identityRequest('accounts:update', {
     idToken: session.idToken,
     email,
     returnSecureToken: true,
-  }) as AuthPayload;
-  // FirebaseRestClient (including the phone-password path) can replace shared
-  // credentials without incrementing this module's authGeneration. A delayed
-  // legacy migration must never overwrite a newer A->B or A->A login.
-  const current = readCompatibleSession();
-  const sameCanonical = expectedCanonicalSession
-    ? Boolean(current
-      && current.uid === expectedCanonicalSession.uid
-      && current.idToken === expectedCanonicalSession.idToken
-      && current.refreshToken === expectedCanonicalSession.refreshToken)
-    : current === null;
-  if (authGeneration !== expectedGeneration || !sameCanonical) throw new Error('AUTH_SESSION_CHANGED');
+  }, assertExpected) as AuthPayload;
+  assertExpected();
   if (!data.localId || data.localId !== session.uid) {
     clearCanonicalSession();
     throw new Error('AUTH_UID_MISMATCH');
@@ -481,7 +491,8 @@ export const verifiedEmailBetaAuth = {
     if (oobCode.length < 8 || oobCode.length > 4096) throw new Error('AUTH_LINK_REQUIRED');
 
     const generation = authGeneration;
-    const response = await identityRequest('accounts:update', { oobCode }) as AuthPayload;
+    const response = await identityRequest('accounts:update', { oobCode },
+      () => assertSessionUnchanged(generation, stored.uid, stored.refreshToken)) as AuthPayload;
     // A one-time link may complete after logout or an independent client login.
     // Do not refresh or report verification for the successor account.
     assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
@@ -545,7 +556,9 @@ export const verifiedEmailBetaAuth = {
     if (verified) stored = await forceRefreshStoredSession(generation);
     assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     const normalizedUserEmail = String(user.email).toLowerCase();
-    if (verified) await synchronizePrivateEmail(user.localId, normalizedUserEmail);
+    if (verified) await synchronizePrivateEmail(user.localId, normalizedUserEmail,
+      () => assertSessionUnchanged(generation, stored.uid, stored.refreshToken));
+    assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     await syncAuthStatus(user.localId, verified, verified ? 'EMAIL_VERIFIED' : 'EMAIL_VERIFICATION_PENDING');
     assertSessionUnchanged(generation, stored.uid, stored.refreshToken);
     const next: CompatibleSession = {
