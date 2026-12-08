@@ -108,9 +108,9 @@ The workflow's provenance source_sha points to the unique one-file trigger commi
 ## Private Android QA installation safety — NO automatic replacement
 <!-- TUTOP_PRIVATE_QA_INSTALL_SAFETY_R45_20261116 -->
 
-**Source-only safety finding; no new APK built or installed.** The current owner-local signing contract
-(`scripts/local-private-qa-sign-encrypt.mjs`) expects `mx.tutop.app` /
-`0.9.2-beta.0` / Android `versionCode 90200`. Historical **Build121**
+**Source-only safety finding; no new APK built or installed.** At the 16 Nov 2026 historical cut, the owner-local signing contract
+(`scripts/local-private-qa-sign-encrypt.mjs`) expected `mx.tutop.app` /
+`0.9.2-beta.0` / Android `versionCode 90200`. **Historical only; superseded below.** Historical **Build121**
 used `0.9.2-beta.11` / **versionCode 90215** and a different historical
 signing certificate. A future owner-local QA package therefore **cannot be
 assumed upgrade-compatible** with a phone that still has Build121 installed:
@@ -127,8 +127,10 @@ certificate (update incompatible), or both.
    `versionCode`. This is diagnostic only and does not authenticate the
    installed certificate. Never paste full dumpsys output, device IDs, tokens,
    accounts or private paths into ChatGPT, GitHub, Drive or logs.
-2. If installed code is **90215** (or any code greater than **90200**), do
-   **not** suggest `adb install -r` or other replacement. Independently check
+2. Under that historical 90200 plan, if installed code was **90215** (or
+   greater than **90200**), replacement was blocked. Under the current plan
+   below, keep replacement blocked until the exact installed code, candidate
+   version, signing compatibility and owner approval are established. Independently check
    the signing certificate of any future candidate APK locally using
    `apksigner verify --print-certs`, with private APK files kept off public
    services; a differing signer also blocks an in-place update.
@@ -174,3 +176,22 @@ or any release acceptance state.
 After approved staging Rules and build checks, calculate the freshly built APK SHA-256 locally (PowerShell: `Get-FileHash -Algorithm SHA256 -LiteralPath $apkPath`) and supply `TUTOP_QA_INPUT_APK_SHA256` with the existing exact-source SHA and signing settings. This is owner-observed evidence, not independent reproducible-build attestation. Only a private snapshot matching the digest is signed. Do not reuse an old APK.
 
 Successful candidates are written under the original private root at `qa-output/<exact-source-sha>/TuTop-Private-QA.apk.age` and adjacent `TuTop-Private-QA.provenance.txt`. The historical root archive is preserved. Existing or partial output blocks another attempt; preserve it for review, never delete or overwrite it to force a retry. No signing secrets, plaintext APKs or age identity uploaded. Encryption success does not establish App Check, physical QA or release acceptance.
+
+
+## Current owner-local version plan — 7 Dec 2026 (CDMX)
+<!-- CURRENT_OWNER_LOCAL_VERSION_PLAN_20261207 -->
+
+The existing local signing script now accepts only an explicitly validated
+candidate `versionCode` in **90216–90299**, with package `mx.tutop.app` and
+version name `0.9.2-beta.0`. Its `validateLocalQaVersionPlan` requires an
+owner-declared highest issued code (at least historical 90215), candidate
+certificate and the existing `planOwnerQaVersion` checks. The former 90200
+plan above is historical, not a valid current successor. Do not choose 90216
+merely because it is the minimum: it must exceed the highest issued and
+installed codes and meet the signer/installation plan. Device A and B
+inventories are still unknown; no code, certificate, install, or APK is
+approved by this documentation correction. Never uninstall or clear data to
+resolve an incompatibility. Preserve the current staging freeze and private
+signing custody requirements.
+
+Source: `scripts/local-private-qa-sign-encrypt.mjs`, verified at HEAD1159.
