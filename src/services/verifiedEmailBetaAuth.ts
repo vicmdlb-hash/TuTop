@@ -124,13 +124,34 @@ function clearCanonicalSession() {
   sessionClient().signOut();
 }
 
+// Firebase Identity Toolkit success responses are untrusted until their
+// required session fields are checked. Never begin profile creation or
+// migration with an incomplete token response.
+function validateAuthSessionPayload(payload: AuthPayload): number {
+  const validToken = (value: unknown) => typeof value === 'string'
+    && value.length > 0 && value.length <= 16_384 && value.trim() === value
+    && !/\s/.test(value);
+  const uid = payload?.localId;
+  const expires = payload?.expiresIn;
+  const seconds = typeof expires === 'string' && /^[0-9]+$/.test(expires) ? Number(expires) : NaN;
+  const expiresAt = Date.now() + seconds * 1000;
+  if (typeof uid !== 'string' || uid.length < 1 || uid.length > 128
+    || uid.trim() !== uid || /[\/\s\x00-\x1f\x7f]/.test(uid) || uid === '.' || uid === '..'
+    || !validToken(payload?.idToken) || !validToken(payload?.refreshToken)
+    || !Number.isSafeInteger(seconds) || seconds <= 0 || !Number.isSafeInteger(expiresAt)) {
+    throw new Error('AUTH_SESSION_RESPONSE_INVALID');
+  }
+  return expiresAt;
+}
+
 function persistCompatibleSession(payload: AuthPayload, email: string, emailVerified: boolean, phone = '') {
+  const expiresAt = validateAuthSessionPayload(payload);
   authGeneration += 1;
   const session: CompatibleSession = {
     uid: payload.localId,
     idToken: payload.idToken,
     refreshToken: payload.refreshToken,
-    expiresAt: Date.now() + Number(payload.expiresIn || 3600) * 1000,
+    expiresAt,
     phone: normalizeOptionalPhone(phone),
     email,
     emailVerified,
@@ -334,6 +355,9 @@ export const verifiedEmailBetaAuth = {
         && currentCanonicalSession.refreshToken === expectedCanonicalSession.refreshToken)
       : currentCanonicalSession === null;
     if (authGeneration !== requestGeneration || !sameCanonical) throw new Error('AUTH_SESSION_CHANGED');
+    // Validate before the rollback block: malformed success is not evidence
+    // that a new identity can safely be deleted.
+    validateAuthSessionPayload(data);
     // createMarketplaceAccount persists this signup and increments the generation.
     const registrationGeneration = requestGeneration + 1;
     const assertCurrentRegistration = () => {
@@ -427,11 +451,12 @@ export const verifiedEmailBetaAuth = {
       returnSecureToken: true,
     }) as AuthPayload;
     if (authGeneration !== requestGeneration) throw new Error('AUTH_SESSION_CHANGED');
+    const expiresAt = validateAuthSessionPayload(data);
     const legacySession: CompatibleSession = {
       uid: data.localId,
       idToken: data.idToken,
       refreshToken: data.refreshToken,
-      expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
+      expiresAt,
       phone,
     };
     return migrateLegacySessionToEmail(legacySession, email, requestGeneration, expectedCanonicalSession);
