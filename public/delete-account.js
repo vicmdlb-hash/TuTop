@@ -19,6 +19,7 @@ const passwordInput = byId('password');
 const loginButton = byId('login-button');
 const logoutButton = byId('logout-button');
 const requestButton = byId('request-delete-button');
+const refreshButton = byId('refresh-status-button');
 const confirmInput = byId('confirm-delete');
 const accountPanel = byId('account-panel');
 const accountEmail = byId('account-email');
@@ -34,6 +35,7 @@ function setBusy(busy) {
   loginButton.disabled = state.busy;
   requestButton.disabled = state.busy || !state.session || !confirmInput.checked;
   logoutButton.disabled = state.busy || !state.session;
+  refreshButton.disabled = state.busy || !state.session;
   confirmInput.disabled = state.busy;
 }
 
@@ -253,6 +255,20 @@ loginForm.addEventListener('submit', async (event) => {
 });
 
 confirmInput.addEventListener('change', () => setBusy(state.busy));
+
+// Status consultation is a read-only action, independent of deletion consent.
+refreshButton.addEventListener('click', async () => {
+  if (state.busy || !state.session) return;
+  setBusy(true);
+  setStatus('Consultando el estado de tu solicitud…');
+  try {
+    await refreshRequestStatus();
+  } catch {
+    setStatus('No pudimos consultar el estado. Puedes volver a consultar sin registrar una solicitud.', 'error');
+  } finally {
+    setBusy(false);
+  }
+});
 
 requestButton.addEventListener('click', async () => {
   if (state.busy || !state.session || !confirmInput.checked) return;

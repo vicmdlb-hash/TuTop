@@ -14,7 +14,7 @@ const workflow=read('.github/workflows/candidate120-hosting-prepare.yml');
 const ignore=read('.gitignore');
 const firebase=JSON.parse(read('firebase.json'));
 
-for(const id of ['login-form','email','password','login-button','account-panel','account-email','confirm-delete','request-delete-button','logout-button','status']) {
+for(const id of ['login-form','email','password','login-button','account-panel','account-email','confirm-delete','request-delete-button','refresh-status-button','logout-button','status']) {
   assert.match(html,new RegExp(`id=["']${id}["']`));
 }
 assert.match(html,/type="module" src="\/delete-account\.js"/);
@@ -132,11 +132,12 @@ const busyContext = {
   loginButton: { disabled: false },
   logoutButton: { disabled: false },
   requestButton: { disabled: false },
+  refreshButton: { disabled: false },
   confirmInput: { checked: true, disabled: false },
 };
 vm.runInNewContext(busyHandler + '\nsetBusy(true);', busyContext);
 assert.equal(busyContext.state.busy, true);
-for (const button of ['loginButton', 'logoutButton', 'requestButton', 'confirmInput']) {
+for (const button of ['loginButton', 'logoutButton', 'requestButton', 'refreshButton', 'confirmInput']) {
   assert.equal(busyContext[button].disabled, true, `${button} must stay disabled while pending`);
 }
 busyContext.confirmInput.checked = false;
@@ -151,6 +152,33 @@ busyContext.confirmInput.checked = true;
 vm.runInNewContext('setBusy(state.busy);', busyContext);
 assert.equal(busyContext.requestButton.disabled, false, 'confirmed idle request is available');
 
+// The separate status button must never submit or renew a deletion request.
+assert.match(html, /id="refresh-status-button" type="button"/);
+const refreshHandler = client.slice(client.indexOf("refreshButton.addEventListener('click'"), client.indexOf("requestButton.addEventListener('click'"));
+assert.doesNotMatch(refreshHandler, /createDeletionRequest|renewRejectedDeletionRequest|confirmInput/);
+async function runRefreshScenario({ busy = false, session = { uid: 'synthetic' }, fail = false } = {}) {
+  let handler, reads = 0;
+  const messages = [], busyTransitions = [];
+  vm.runInNewContext(refreshHandler, {
+    state: { busy, session },
+    refreshButton: { addEventListener: (_event, fn) => { handler = fn; } },
+    setBusy: value => busyTransitions.push(value),
+    setStatus: (message, tone) => messages.push({ message, tone }),
+    refreshRequestStatus: async () => { reads += 1; if (fail) throw Error('synthetic read failure'); },
+  });
+  await handler();
+  return { reads, messages, busyTransitions };
+}
+assert.equal((await runRefreshScenario({ busy: true })).reads, 0);
+assert.equal((await runRefreshScenario({ session: null })).reads, 0);
+const successfulRefresh = await runRefreshScenario();
+assert.equal(successfulRefresh.reads, 1);
+assert.deepEqual(successfulRefresh.busyTransitions, [true, false]);
+const failedRefresh = await runRefreshScenario({ fail: true });
+assert.equal(failedRefresh.reads, 1);
+assert.deepEqual(failedRefresh.busyTransitions, [true, false]);
+assert.equal(failedRefresh.messages.at(-1).tone, 'error');
+
 // Shared-device logout removes both token/session and the prior email value.
 const clearSessionHandler = client.slice(client.indexOf('function clearSession('), client.indexOf('async function loadConfig('));
 const sharedDeviceContext = {
@@ -164,6 +192,7 @@ const sharedDeviceContext = {
   loginButton: { disabled: false },
   logoutButton: { disabled: false },
   requestButton: { disabled: false },
+  refreshButton: { disabled: false },
 };
 vm.runInNewContext(busyHandler + '\n' + clearSessionHandler + '\nclearSession();', sharedDeviceContext);
 assert.equal(sharedDeviceContext.state.session, null, 'logout removes current session');
@@ -173,6 +202,7 @@ assert.equal(sharedDeviceContext.accountEmail.textContent, '', 'logout clears ac
 assert.equal(sharedDeviceContext.accountPanel.hidden, true);
 assert.equal(sharedDeviceContext.loginForm.hidden, false);
 assert.equal(sharedDeviceContext.requestButton.disabled, true, 'logout never leaves deletion enabled');
+assert.equal(sharedDeviceContext.refreshButton.disabled, true, 'logout never leaves consultation enabled');
 
 
 
