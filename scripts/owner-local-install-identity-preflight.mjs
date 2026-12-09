@@ -71,6 +71,7 @@ export function planOwnerQaVersion(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return fail('INPUT_INVALID');
   const highest = code(input.highestIssuedVersionCode);
   if (highest === null) return fail('HISTORICAL_VERSION_INVENTORY_UNKNOWN');
+  if (highest < 90215) return fail('HISTORICAL_VERSION_INVENTORY_BELOW_KNOWN_BUILD121');
   if (input.candidatePackage !== PACKAGE) return fail('CANDIDATE_PACKAGE_UNKNOWN_OR_INVALID');
   const signer = cert(input.candidateCertSha256);
   if (!signer) return fail('CANDIDATE_SIGNER_UNKNOWN_OR_INVALID');
