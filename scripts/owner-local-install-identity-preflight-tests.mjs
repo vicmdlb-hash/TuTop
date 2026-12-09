@@ -60,6 +60,9 @@ assert.equal(plan(planInput).candidateVersionCode,90221);
 assert.equal(plan({...planInput,samsung:device}).candidateVersionCode,90216);
 for (const [input,reason] of [
   [{...planInput,highestIssuedVersionCode:null},'HISTORICAL_VERSION_INVENTORY_UNKNOWN'],
+  [{...planInput,highestIssuedVersionCode:90199},'HISTORICAL_VERSION_INVENTORY_BELOW_KNOWN_BUILD121'],
+  [{...planInput,highestIssuedVersionCode:90200},'HISTORICAL_VERSION_INVENTORY_BELOW_KNOWN_BUILD121'],
+  [{...planInput,highestIssuedVersionCode:90214},'HISTORICAL_VERSION_INVENTORY_BELOW_KNOWN_BUILD121'],
   [{...planInput,candidateCertSha256:null},'CANDIDATE_SIGNER_UNKNOWN_OR_INVALID'],
   [{...planInput,poco:null},'TWO_INSTALLED_DEVICE_IDENTITIES_REQUIRED'],
   [{...planInput,samsung:{...device,installedVersionCode:null}},'INSTALLED_VERSION_CODE_UNKNOWN_OR_INVALID'],
