@@ -41,6 +41,15 @@ export function redactTopiRemoteText(value: unknown, max = 1200): TopiRemoteText
     });
   };
 
+  // JSON-style config pasted into a prompt can contain quoted values with
+  // commas, semicolons or escaped quotes. Mask the full value before other
+  // detectors and clipping; an unfinished quoted value is masked to EOF.
+  text = text.replace(/"(password|passcode|pin|contrase(?:ñ|n)a|access[_ -]?token|id[_ -]?token|refresh[_ -]?token|token|otp)"\s*:\s*"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)/giu, (_match, key: string) => {
+    const label = /token/i.test(key) ? 'token' : /^otp$/i.test(key) ? 'otp' : 'credential';
+    redactions.add(label);
+    return label === 'token' ? '[token omitido]' : label === 'otp' ? '[código omitido]' : '[credencial omitida]';
+  });
+
   replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, 'email', '[correo omitido]');
 
   // Run before the phone detector: a spaced PAN can otherwise be partially
