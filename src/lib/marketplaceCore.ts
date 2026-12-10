@@ -1,3 +1,4 @@
+import { parseStrictIsoTimestamp } from './transactionRetry.ts';
 import type { DemandRequest, MarketplaceTransaction, MarketplaceTransactionStatus, Offer, OfferStatus, Product, ReputationMetrics, User } from '../types';
 
 export type OfferAction = 'accept' | 'reject' | 'counter' | 'withdraw' | 'expire';
@@ -26,6 +27,17 @@ export function canActOnOffer(offer: Pick<Offer, 'buyer_id' | 'seller_id' | 'cre
   return action === 'expire';
 }
 
+// Use the same strict timestamp contract as transaction reconciliation.
+function reservationDeadlineElapsed(expiresAt: unknown, now: Date): boolean {
+  const nowMs = now instanceof Date ? now.getTime() : NaN;
+  const expiry = parseStrictIsoTimestamp(expiresAt);
+  return Number.isSafeInteger(nowMs) && nowMs > 0 && expiry !== null && expiry <= nowMs;
+}
+
+function confirmationAbsent(value: unknown) {
+  return value === undefined || value === null;
+}
+
 export function canActOnTransaction(
   transaction: Pick<MarketplaceTransaction, 'buyer_id' | 'seller_id' | 'status' | 'reservation_expires_at' | 'buyer_confirmed_at' | 'seller_confirmed_at'>,
   actorUid: string,
@@ -41,15 +53,15 @@ export function canActOnTransaction(
   }
   if (action === 'confirm_delivery') {
     if (transaction.status !== 'meetup_scheduled') return false;
-    if (actorUid === transaction.buyer_id) return !transaction.buyer_confirmed_at;
-    return !transaction.seller_confirmed_at;
+    const own = actorUid === transaction.buyer_id ? transaction.buyer_confirmed_at : transaction.seller_confirmed_at;
+    const other = actorUid === transaction.buyer_id ? transaction.seller_confirmed_at : transaction.buyer_confirmed_at;
+    return confirmationAbsent(own) && (confirmationAbsent(other) || reservationDeadlineElapsed(other, now));
   }
   if (action === 'dispute') return ['reserved', 'meetup_scheduled'].includes(transaction.status);
   if (action === 'expire') {
     return actorUid === transaction.seller_id
       && transaction.status === 'reserved'
-      && Boolean(transaction.reservation_expires_at)
-      && Date.parse(transaction.reservation_expires_at || '') <= now.getTime();
+      && reservationDeadlineElapsed(transaction.reservation_expires_at, now);
   }
   return false;
 }
@@ -58,13 +70,15 @@ export function transactionStatusForAction(
   transaction: Pick<MarketplaceTransaction, 'buyer_id' | 'seller_id' | 'status' | 'buyer_confirmed_at' | 'seller_confirmed_at'>,
   actorUid: string,
   action: TransactionAction,
+  now = new Date(),
 ): MarketplaceTransactionStatus | null {
   if (action === 'schedule_meetup') return 'meetup_scheduled';
   if (action === 'dispute') return 'disputed';
   if (action === 'expire') return 'expired';
   if (action === 'confirm_delivery') {
-    const otherConfirmed = actorUid === transaction.buyer_id ? Boolean(transaction.seller_confirmed_at) : Boolean(transaction.buyer_confirmed_at);
-    return otherConfirmed ? 'completed' : 'meetup_scheduled';
+    if (!canActOnTransaction(transaction, actorUid, action, now)) return null;
+    const other = actorUid === transaction.buyer_id ? transaction.seller_confirmed_at : transaction.buyer_confirmed_at;
+    return confirmationAbsent(other) ? 'meetup_scheduled' : 'completed';
   }
   return null;
 }
@@ -75,12 +89,11 @@ export function reservationExpiry(minutes: 30 | 120 | 1440, now = new Date()) {
 
 export function transactionStatusAfterReservation(current: MarketplaceTransactionStatus, expiresAt?: string, now = new Date()): MarketplaceTransactionStatus {
   if (current !== 'reserved') return current;
-  if (!expiresAt) return 'reserved';
-  return Date.parse(expiresAt) <= now.getTime() ? 'expired' : 'reserved';
+  return reservationDeadlineElapsed(expiresAt, now) ? 'expired' : 'reserved';
 }
 
-export function bothDeliveryConfirmations(buyerConfirmed?: string, sellerConfirmed?: string) {
-  return Boolean(buyerConfirmed && sellerConfirmed);
+export function bothDeliveryConfirmations(buyerConfirmed?: string, sellerConfirmed?: string, now = new Date()) {
+  return reservationDeadlineElapsed(buyerConfirmed, now) && reservationDeadlineElapsed(sellerConfirmed, now);
 }
 
 export function reputationScore(metrics: ReputationMetrics) {

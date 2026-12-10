@@ -1,8 +1,32 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { firebaseCiAccessToken } from './firebase-ci-auth.mjs';
+import { collectCursorPages, assertAdminDocumentResponse } from './firestore-query-pagination.mjs';
+import { validateReconciliationInventoryPage } from './reservation-reconcile-inventory-lib.mjs';
 
-const historicalProject = 'tutop-3a4f7';
+const AUDIT_PROJECT = 'tutop-beta-vicmdlb-1356585881';
+function validAuditId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !id.startsWith('__');
+}
+function validateAuditScope(projectId, pageSize, maxPages) {
+  if (projectId !== AUDIT_PROJECT) throw Error('RESERVATION_AUDIT_SCOPE_INVALID');
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500 ||
+      !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 10)
+    throw Error('RESERVATION_AUDIT_BUDGET_INVALID');
+}
+export async function collectReservationAuditLocks(fetchRows, { projectId, pageSize = 300, maxPages = 10 } = {}) {
+  validateAuditScope(projectId, pageSize, maxPages);
+  return collectCursorPages(async ({ afterName, pageSize }) => {
+    const rows = await fetchRows({
+      from: [{ collectionId: 'listing_reservation_locks' }],
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      ...(afterName ? { startAt: { values: [{ referenceValue: afterName }], before: false } } : {}),
+      limit: pageSize,
+    });
+    if (!Array.isArray(rows) || rows.length === 0) throw Error('RESERVATION_AUDIT_EMPTY_ENVELOPE');
+    return validateReconciliationInventoryPage(rows, { projectId, collectionId: 'listing_reservation_locks', limit: pageSize });
+  }, { pageSize, maxPages });
+}
 
 function stop(message) {
   console.error(`DETENIDO: ${message}`);
@@ -25,14 +49,16 @@ function decodeFields(fields = {}) {
 }
 
 export function classifyReservationLockResidue(lock, transaction, listing) {
-  if (!lock?.id || !lock.transaction_id || !lock.listing_id) return { severity: 'critical', reason: 'malformed_lock' };
+  if (!validAuditId(lock?.id) || !validAuditId(lock.transaction_id) || !validAuditId(lock.listing_id)) return { severity: 'critical', reason: 'malformed_lock' };
   if (!transaction) return { severity: 'critical', reason: 'orphan_lock_missing_transaction' };
   if (transaction.id !== lock.transaction_id || transaction.listing_id !== lock.listing_id) return { severity: 'critical', reason: 'lock_transaction_mismatch' };
   if (!listing) return { severity: 'critical', reason: 'lock_listing_missing' };
+  if (lock.id !== lock.listing_id || listing.id !== lock.listing_id) return { severity: 'critical', reason: 'lock_listing_identity_mismatch' };
 
   const status = String(transaction.status || '');
   if (['reserved', 'meetup_scheduled', 'disputed'].includes(status)) {
     if (listing.status !== 'active') return { severity: 'critical', reason: `active_transaction_listing_${listing.status || 'unknown'}` };
+    if (listing.availability_status !== 'reserved') return { severity: 'critical', reason: 'active_transaction_availability_inconsistent' };
     return { severity: 'expected', reason: 'active_transaction_lock' };
   }
   if (status === 'completed') {
@@ -44,49 +70,76 @@ export function classifyReservationLockResidue(lock, transaction, listing) {
   return { severity: 'critical', reason: `unknown_transaction_status_${status || 'missing'}` };
 }
 
+export async function requestReservationAudit(fetcher, token, url, options = {}, allowStatuses = []) {
+  let response;
+  try {
+    response = await fetcher(url, {
+      ...options,
+      // Keep read-only audit requests bounded and reject HTTP redirects.
+      redirect: 'error',
+      signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
+    });
+  } catch {
+    throw Error('RESERVATION_AUDIT_TRANSPORT_FAILED');
+  }
+  const status = response?.status;
+  if (!Number.isInteger(status) || status < 100 || status > 599)
+    throw Error('RESERVATION_AUDIT_HTTP_STATUS_INVALID');
+  if (!response.ok) {
+    if (allowStatuses.includes(status)) return { status, data: null };
+    throw Error('RESERVATION_AUDIT_HTTP_' + status);
+  }
+  let body;
+  try { body = await response.text(); }
+  catch { throw Error('RESERVATION_AUDIT_RESPONSE_READ_FAILED'); }
+  let data;
+  try { data = JSON.parse(body); }
+  catch { throw Error('RESERVATION_AUDIT_RESPONSE_JSON_INVALID'); }
+  return { status, data };
+}
+
 async function main() {
   const projectId = String(process.env.TUTOP_FIREBASE_PROJECT_ID || '').trim();
-  const limit = Math.max(1, Math.min(500, Number(process.env.TUTOP_RESERVATION_LOCK_AUDIT_LIMIT || 300)));
-  if (!projectId) stop('falta TUTOP_FIREBASE_PROJECT_ID.');
-  if (projectId === historicalProject) stop(`${historicalProject} está bloqueado para auditoría V2.`);
-  if (/prod(uction)?/i.test(projectId) && process.env.TUTOP_ALLOW_PRODUCTION_FIREBASE !== '1') stop('el project ID parece producción.');
-  if (!/(staging|stage|beta|dev|test|sandbox)/i.test(projectId) && process.env.TUTOP_ALLOW_NONDESCRIPTIVE_STAGING_ID !== '1') stop('el project ID no parece staging/beta/dev/test.');
+  const limit = Number(process.env.TUTOP_RESERVATION_LOCK_AUDIT_LIMIT ?? 300);
+  const maxPages = Number(process.env.TUTOP_RESERVATION_LOCK_AUDIT_MAX_PAGES ?? 10);
+  validateAuditScope(projectId, limit, maxPages);
 
   const token = await firebaseCiAccessToken();
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 
   async function request(url, options = {}, allowStatuses = []) {
-    const response = await fetch(url, {
-      ...options,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
-    });
-    const text = await response.text();
-    let data = null;
-    if (text) { try { data = JSON.parse(text); } catch { data = { raw: text }; } }
-    if (!response.ok && !allowStatuses.includes(response.status)) throw new Error(`${response.status} ${text.slice(0, 600)}`);
-    return { status: response.status, data };
+    return requestReservationAudit(fetch, token, url, options, allowStatuses);
   }
 
   async function queryLocks() {
-    const result = await request(`${base}:runQuery`, {
-      method: 'POST',
-      body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'listing_reservation_locks' }], limit } }),
-    });
-    return (result.data || []).filter((row) => row.document).map((row) => ({
-      id: row.document.name.split('/').pop(),
-      ...decodeFields(row.document.fields || {}),
+    const documents = await collectReservationAuditLocks(async structuredQuery => {
+      const result = await request(`${base}:runQuery`, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery }),
+      });
+      return result.data;
+    }, { projectId, pageSize: limit, maxPages });
+    return documents.map(document => ({
+      ...decodeFields(document.fields),
+      id: document.name.split('/').pop(),
     }));
   }
 
   async function getDoc(documentPath) {
     const result = await request(`${base}/${documentPath.split('/').map(encodeURIComponent).join('/')}`, {}, [404]);
     if (result.status === 404) return null;
-    return { id: result.data.name.split('/').pop(), ...decodeFields(result.data.fields || {}) };
+    const document = assertAdminDocumentResponse(result.data, `projects/${projectId}/databases/(default)/documents/${documentPath}`);
+    return { ...decodeFields(document.fields || {}), id: document.name.split('/').pop() };
   }
 
   const locks = await queryLocks();
   const rows = [];
   for (const lock of locks) {
+    if (!validAuditId(lock.id) || !validAuditId(lock.transaction_id) || !validAuditId(lock.listing_id)) {
+      rows.push({ lock_id: 'invalid', severity: 'critical', reason: 'malformed_lock' });
+      continue;
+    }
     const [transaction, listing] = await Promise.all([
       getDoc(`transactions_v2/${lock.transaction_id}`),
       getDoc(`listings_v2/${lock.listing_id}`),
@@ -106,7 +159,7 @@ async function main() {
   console.log(`Reservation lock residue audit · ${projectId}`);
   console.log(`locks=${rows.length} expected=${rows.length - critical.length} critical=${critical.length}`);
   if (critical.length) console.table(critical);
-  else console.log('PASS no quedaron reservation locks huérfanos, terminales o inconsistentes tras maintenance.');
+  else console.log('PASS no se detectaron reservation locks inconsistentes en el inventario observado; no acredita snapshot atómico.');
 
   if (critical.length) {
     console.error('DETENIDO: residue audit detectó locks ambiguos/terminales. No se borran automáticamente; mantener fail-closed hasta corregir la causa raíz.');

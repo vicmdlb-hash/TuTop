@@ -1,3 +1,4 @@
+import { requireModerationCaseTransition } from './institutionalModeration.ts';
 import type { ListingVisibilityScope, ProductCategory, VerificationLevel } from '../types';
 
 export type CanonicalListingStatus = 'draft' | 'active' | 'paused' | 'sold_out' | 'archived';
@@ -143,15 +144,15 @@ export function dynamicAccountLimits(input: { verification_level?: VerificationL
 }
 
 export function canModerateCase(admin: AdminPrincipal, item: ModerationCase) {
-  if (!admin.active) return false;
-  if (admin.role === 'super_admin' || admin.role === 'trust_safety') return true;
-  if (admin.role === 'verification_reviewer') return item.kind === 'credential';
-  if (admin.role === 'support') return item.kind === 'appeal';
-  if (admin.role === 'moderator') return item.kind !== 'credential';
-  if (admin.role === 'institution_moderator') {
-    return Boolean(admin.institution_id && item.institution_id && admin.institution_id === item.institution_id && item.kind !== 'credential');
+  // Use the same fail-closed policy as the privileged client write wrapper.
+  // Preserve the existing exact institution comparison for scoped UI actions.
+  if (admin?.role === 'institution_moderator' && admin.institution_id !== item?.institution_id) return false;
+  try {
+    requireModerationCaseTransition(admin, item, 'resolved');
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export function recommendedVisibilityScope(category?: ProductCategory | string): ListingVisibilityScope {
