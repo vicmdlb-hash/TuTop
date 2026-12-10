@@ -237,4 +237,28 @@ for (const kind of ['global', 'institution', 'unknown', null]) {
 }
 console.log('PASS moderation rejects malformed runtime types and unknown scopes');
 
+// The UI decision must fail closed on the same malformed runtime inputs as
+// the privileged write wrapper; UI permission is never a server authority.
+const decisionItem = { ...sampleCredential, kind: 'product' };
+for (const active of [false, 'false', 'true', 1, 0, {}, [], null, undefined]) {
+  assert.equal(canModerateCase({ ...actor('moderator'), active }, decisionItem), false);
+}
+for (const kind of ['unknown', ['product'], ['credential'], {}, null, 1, undefined]) {
+  assert.equal(canModerateCase(actor('moderator'), { ...decisionItem, kind }), false);
+}
+for (const status of ['resolved', 'dismissed', 'unknown', ['open'], ['reviewing'], {}, null, 1, undefined]) {
+  assert.equal(canModerateCase(actor('moderator'), { ...decisionItem, status }), false);
+}
+assert.equal(canModerateCase(null, decisionItem), false);
+assert.equal(canModerateCase(actor('moderator'), null), false);
+assert.equal(canModerateCase(actor('institution_moderator', ' '), { ...decisionItem, institution_id: ' ' }), false);
+assert.equal(canModerateCase(actor('institution_moderator', 'uatx'), { ...decisionItem, institution_id: 'buap' }), false);
+assert.equal(canModerateCase(actor('institution_moderator', 'uatx'), { ...decisionItem, institution_id: ' uatx ' }), false);
+for (const status of ['open', 'reviewing']) {
+  assert.equal(canModerateCase(actor('moderator'), { ...decisionItem, status }), true);
+  assert.equal(canModerateCase(actor('institution_moderator', 'uatx'), { ...decisionItem, status }), true);
+}
+assert.match(moderationDashboard, /canModerateCase\(context,[^\n]*status: item\.data\.status \}\)/);
+assert.doesNotMatch(moderationDashboard, /canModerateCase\(context,[^\n]*status: item\.data\.status \|\|/);
+
 console.log('Institutional moderation tests: PASS');
