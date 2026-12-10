@@ -133,6 +133,28 @@ const productUnchanged = 'Vendo router con clave WiFi impresa en la caja y 4 pue
 assert.equal(redactTopiRemoteText(productUnchanged).text, productUnchanged,
   'ordinary product description should not be mistaken for a disclosed credential');
 
+// Quoted configuration values can contain delimiters and escaped quotes.
+// Use synthetic fixtures only; remote providers remain disabled.
+for (const [input, fragment, kind, expected] of [
+  ['{"password":"synthetic,secret;tail","product":"book"}', 'synthetic,secret;tail', 'credential', '{[credencial omitida],"product":"book"}'],
+  ['{"access_token":"fixtureTokenAlpha123","item":"book"}', 'fixtureTokenAlpha123', 'token', '{[token omitido],"item":"book"}'],
+  ['{"PIN":"7","item":"book"}', '"7"', 'credential', '{[credencial omitida],"item":"book"}'],
+  [String.raw`{"password":"fake\"quoted,tail","product":"book"}`, 'quoted,tail', 'credential', '{[credencial omitida],"product":"book"}'],
+  ['{"password":"unclosedFixtureTail', 'unclosedFixtureTail', 'credential', '{[credencial omitida]'],
+  ['{"otp":"987","item":"book"}', '"987"', 'otp', '{[código omitido],"item":"book"}'],
+]) {
+  const masked = redactTopiRemoteText(input);
+  assert.equal(masked.text, expected);
+  assert(!masked.text?.includes(fragment));
+  assert(masked.redactions.includes(kind));
+}
+const ordinaryJson = '{"product":"router","password_hint":"not supplied","price":200}';
+assert.equal(redactTopiRemoteText(ordinaryJson).text, ordinaryJson);
+const quotedBoundary = redactTopiRemoteText('X'.repeat(75) + ' {"password":"fixtureTail"}', 80);
+assert(quotedBoundary.redactions.includes('credential'));
+assert(!quotedBoundary.text?.includes('fixtureTail'));
+assert((quotedBoundary.text?.length || 0) <= 80);
+
 // Topi Help previously truncated typed text before using this redactor.
 // Every span crossing its 900-character outbound limit must be fully detected.
 const helpService = fs.readFileSync('src/services/topiConsumerSupport.ts', 'utf8');
