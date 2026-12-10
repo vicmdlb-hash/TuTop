@@ -9,7 +9,8 @@ export function normalizePushTokenIdentity(token: unknown, platform: unknown): {
 } {
   if (typeof token !== 'string') throw Error('INVALID_PUSH_TOKEN');
   const cleanToken = token.trim();
-  if (cleanToken.length < 20 || cleanToken.length > 4096) throw Error('INVALID_PUSH_TOKEN');
+  if (cleanToken.length < 20 || cleanToken.length > 4096
+      || /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/u.test(cleanToken)) throw Error('INVALID_PUSH_TOKEN');
   if (platform !== 'android' && platform !== 'ios' && platform !== 'web')
     throw Error('INVALID_PUSH_PLATFORM');
   return { token: cleanToken, platform };
