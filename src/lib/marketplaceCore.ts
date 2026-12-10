@@ -1,3 +1,4 @@
+import { parseStrictIsoTimestamp } from './transactionRetry.ts';
 import type { DemandRequest, MarketplaceTransaction, MarketplaceTransactionStatus, Offer, OfferStatus, Product, ReputationMetrics, User } from '../types';
 
 export type OfferAction = 'accept' | 'reject' | 'counter' | 'withdraw' | 'expire';
@@ -26,6 +27,13 @@ export function canActOnOffer(offer: Pick<Offer, 'buyer_id' | 'seller_id' | 'cre
   return action === 'expire';
 }
 
+// Use the same strict timestamp contract as transaction reconciliation.
+function reservationDeadlineElapsed(expiresAt: unknown, now: Date): boolean {
+  const nowMs = now instanceof Date ? now.getTime() : NaN;
+  const expiry = parseStrictIsoTimestamp(expiresAt);
+  return Number.isSafeInteger(nowMs) && nowMs > 0 && expiry !== null && expiry <= nowMs;
+}
+
 export function canActOnTransaction(
   transaction: Pick<MarketplaceTransaction, 'buyer_id' | 'seller_id' | 'status' | 'reservation_expires_at' | 'buyer_confirmed_at' | 'seller_confirmed_at'>,
   actorUid: string,
@@ -48,8 +56,7 @@ export function canActOnTransaction(
   if (action === 'expire') {
     return actorUid === transaction.seller_id
       && transaction.status === 'reserved'
-      && Boolean(transaction.reservation_expires_at)
-      && Date.parse(transaction.reservation_expires_at || '') <= now.getTime();
+      && reservationDeadlineElapsed(transaction.reservation_expires_at, now);
   }
   return false;
 }
@@ -75,8 +82,7 @@ export function reservationExpiry(minutes: 30 | 120 | 1440, now = new Date()) {
 
 export function transactionStatusAfterReservation(current: MarketplaceTransactionStatus, expiresAt?: string, now = new Date()): MarketplaceTransactionStatus {
   if (current !== 'reserved') return current;
-  if (!expiresAt) return 'reserved';
-  return Date.parse(expiresAt) <= now.getTime() ? 'expired' : 'reserved';
+  return reservationDeadlineElapsed(expiresAt, now) ? 'expired' : 'reserved';
 }
 
 export function bothDeliveryConfirmations(buyerConfirmed?: string, sellerConfirmed?: string) {
