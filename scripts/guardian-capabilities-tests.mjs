@@ -122,6 +122,16 @@ for (const invalidNow of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY,
 }
 assert.equal(check('browse_approved', 'adult').allowed, true);
 
+// All proof expiry times must be safe integer milliseconds, not just finite.
+for (const invalidExpiry of [nowMs + 0.5, Number.MAX_SAFE_INTEGER + 1, 1e30]) {
+  denied(check('browse_approved', 'adult', { age: age('adult', { expiresAtMs: invalidExpiry }) }), 'age_unverified');
+  denied(check('direct_chat', 'teen_13_17', { guardian: guardian(['direct_chat'], { expiresAtMs: invalidExpiry }) }), 'guardian_missing');
+  denied(check('share_personal_info', 'teen_13_17', { guardian: teenGuardian, adultAction: adultAction({ expiresAtMs: invalidExpiry }) }), 'requires_guardian_action');
+}
+assert.equal(check('browse_approved', 'adult').allowed, true);
+assert.equal(check('direct_chat', 'teen_13_17', { guardian: guardian(['direct_chat']) }).allowed, true);
+assert.equal(check('share_personal_info', 'teen_13_17', { guardian: teenGuardian, adultAction: adultAction() }).allowed, true);
+
 // Untrusted runtime JSON must not turn strings, absent fields or unknown
 // capability names into approval. These tests are synthetic only.
 denied(check('not_registered_capability', 'adult'), 'capability_unknown');
