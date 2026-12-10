@@ -155,6 +155,53 @@ assert(quotedBoundary.redactions.includes('credential'));
 assert(!quotedBoundary.text?.includes('fixtureTail'));
 assert((quotedBoundary.text?.length || 0) <= 80);
 
+
+// Numeric JSON values (including an unfinished numeric field) must also be masked.
+for (const [input, fragment, kind, expected] of [
+  [
+    "{\"pin\":713,\"product\":\"book\"}",
+    "713",
+    "credential",
+    "{[credencial omitida],\"product\":\"book\"}"
+  ],
+  [
+    "{\"otp\":8412,\"product\":\"book\"}",
+    "8412",
+    "otp",
+    "{[código omitido],\"product\":\"book\"}"
+  ],
+  [
+    "{\"password\":5321,\"product\":\"book\"}",
+    "5321",
+    "credential",
+    "{[credencial omitida],\"product\":\"book\"}"
+  ],
+  [
+    "{\"access_token\":12873,\"product\":\"book\"}",
+    "12873",
+    "token",
+    "{[token omitido],\"product\":\"book\"}"
+  ],
+  [
+    "{\"PIN\":-7.25e+3}",
+    "-7.25e+3",
+    "credential",
+    "{[credencial omitida]}"
+  ],
+  [
+    "{\"otp\":987",
+    "987",
+    "otp",
+    "{[código omitido]"
+  ]
+]) {
+  const masked = redactTopiRemoteText(input);
+  assert.equal(masked.text, expected);
+  assert(!masked.text?.includes(fragment));
+  assert(masked.redactions.includes(kind));
+}
+assert.equal(redactTopiRemoteText('{"price":713,"product":"book"}').text, '{"price":713,"product":"book"}');
+
 // Topi Help previously truncated typed text before using this redactor.
 // Every span crossing its 900-character outbound limit must be fully detected.
 const helpService = fs.readFileSync('src/services/topiConsumerSupport.ts', 'utf8');
