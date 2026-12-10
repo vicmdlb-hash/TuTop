@@ -237,6 +237,33 @@ assert.equal(setNativePushOptOut('synthetic-A', false, inaccessible), false);
 assert.equal(setNativePushOptOut('synthetic-A', true, inaccessible), false);
 
 
+// A failed preference write must fence an older affirmative consent marker
+// in this process, independently per UID, until verified explicit re-enable.
+{
+  const owner = 'synthetic-quota-owner';
+  const other = 'synthetic-quota-other';
+  const entries = new Map([[NATIVE_PUSH_OPT_OUT_PREFIX + owner, '0'],
+    [NATIVE_PUSH_OPT_OUT_PREFIX + other, '0']]);
+  let writeFails = true;
+  const storage = {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => { if (writeFails) throw Error('synthetic quota'); entries.set(key, value); },
+    removeItem: key => { entries.delete(key); },
+  };
+  assert.equal(isNativePushOptedOut(owner, storage), false);
+  assert.equal(setNativePushOptOut(owner, true, storage), false);
+  assert.equal(isNativePushOptedOut(owner, storage), true);
+  assert.equal(isNativePushOptedOut(other, storage), false);
+  assert.equal(setNativePushOptOut(owner, false, storage), false);
+  assert.equal(isNativePushOptedOut(owner, storage), true);
+  writeFails = false;
+  assert.equal(isNativePushOptedOut(owner, storage), true);
+  assert.equal(setNativePushOptOut(owner, false, storage), true);
+  assert.equal(isNativePushOptedOut(owner, storage), false);
+  assert.equal(setNativePushOptOut(owner, true, storage), true);
+  assert.equal(isNativePushOptedOut(owner, storage), true);
+}
+
 const resetHelpers = native.slice(native.indexOf('function pendingPushOwnershipReset()'),
   native.indexOf('function installPushOwnershipRetryListener()'))
   // The source module is TypeScript; node:vm evaluates JavaScript, not TS annotations.
