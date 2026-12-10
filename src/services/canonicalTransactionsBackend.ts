@@ -1,4 +1,4 @@
-import { canActOnTransaction, transactionStatusForAction } from '../lib/marketplaceCore';
+import { bothDeliveryConfirmations, canActOnTransaction, transactionStatusForAction } from '../lib/marketplaceCore';
 import type { MarketplaceTransaction, Offer, TransactionOutcomeCode } from '../types';
 import { FirebaseRestClient } from './firebaseRest';
 import { nationalSchemaEnabled } from './nationalBackend';
@@ -145,7 +145,8 @@ async function commitDeliveryConfirmation(client: FirebaseRestClient, transactio
   if (!canActOnTransaction(transaction, actor, 'confirm_delivery')) throw new Error('TRANSACTION_ACTION_DENIED');
 
   const at = nowIso();
-  const status = transactionStatusForAction(transaction, actor, 'confirm_delivery') || transaction.status;
+  const status = transactionStatusForAction(transaction, actor, 'confirm_delivery', new Date(at));
+  if (!status) throw new Error('TRANSACTION_CONFIRMATION_UNVERIFIED');
   const next = { ...transaction, [field]: at, status, updated_at: at } as MarketplaceTransaction;
   // Both participants can confirm concurrently. Read the same canonical
   // transaction generation we based the status decision on, then require its
@@ -300,7 +301,7 @@ export const canonicalTransactionsBackend = {
     const actor = client.currentSession!.uid;
     const current = await loadCurrentTransaction(client, transaction);
     if (actor !== current.seller_id) throw new Error('SELLER_REQUIRED');
-    if (current.status !== 'completed' || !current.buyer_confirmed_at || !current.seller_confirmed_at) throw new Error('TRANSACTION_NOT_COMPLETED');
+    if (current.status !== 'completed' || !bothDeliveryConfirmations(current.buyer_confirmed_at, current.seller_confirmed_at)) throw new Error('TRANSACTION_NOT_COMPLETED');
     const at = nowIso();
     await assertReservationLockConsistent(client, current);
     await client.commit([
