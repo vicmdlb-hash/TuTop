@@ -1,3 +1,5 @@
+import { parseStrictIsoTimestamp } from './transactionRetry.ts';
+
 export type VerificationRetentionInput = {
   status: 'pending' | 'approved' | 'rejected';
   hasImageData: boolean;
@@ -28,8 +30,8 @@ export function credentialRetentionPlan(input: VerificationRetentionInput, nowMs
   if (typeof input.retentionDeleteAfter !== 'string')
     return { kind: 'none', reason: 'retention_deadline_invalid' };
 
-  const deleteAfterMs = Date.parse(input.retentionDeleteAfter);
-  if (!Number.isFinite(deleteAfterMs)) return { kind: 'none', reason: 'retention_deadline_invalid' };
+  const deleteAfterMs = parseStrictIsoTimestamp(input.retentionDeleteAfter);
+  if (deleteAfterMs === null) return { kind: 'none', reason: 'retention_deadline_invalid' };
   if (deleteAfterMs > nowMs) return { kind: 'none', reason: 'retention_window_active' };
 
   return { kind: 'delete_image_data', reason: 'retention_deadline_reached' };
