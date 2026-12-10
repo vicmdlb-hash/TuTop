@@ -4,6 +4,9 @@
  * Never store token values, refresh credentials or emails here.
  */
 export const NATIVE_PUSH_OPT_OUT_PREFIX = 'tutop.push.opt-out.v1.';
+// A failed preference write must never leave this process opted in to an old marker.
+// Only a subsequent explicit, verified enable may clear the per-account fence.
+const volatileOptOut = new Set<string>();
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -27,7 +30,7 @@ function availableStorage(storage?: StorageLike): StorageLike | null {
 export function isNativePushOptedOut(uid: string, storage?: StorageLike): boolean {
   const key = safeKey(uid);
   const target = availableStorage(storage);
-  if (!key || !target) return true;
+  if (!key || volatileOptOut.has(key) || !target) return true;
   try {
     const value = target.getItem(key);
     return value !== '0';
@@ -39,11 +42,15 @@ export function setNativePushOptOut(uid: string, optedOut: boolean, storage?: St
   // Only an explicit boolean can alter the persisted consent marker.
   if (typeof optedOut !== 'boolean') return false;
   const key = safeKey(uid);
+  if (!key) return false;
+  volatileOptOut.add(key);
   const target = availableStorage(storage);
-  if (!key || !target) return false;
+  if (!target) return false;
   try {
     const marker = optedOut ? '1' : '0';
     target.setItem(key, marker);
-    return target.getItem(key) === marker;
+    if (target.getItem(key) !== marker) return false;
+    if (!optedOut) volatileOptOut.delete(key);
+    return true;
   } catch { return false; }
 }
