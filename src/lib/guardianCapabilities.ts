@@ -89,7 +89,7 @@ function trustedAge(uid: string, proof: TrustedAgeProof | null, nowMs: number): 
   return proof && typeof uid === 'string' && uid.trim().length > 0
     && proof.subjectUid === uid && proof.issuer === 'trusted_server'
     && proof.revoked === false && VERIFIED_BANDS.has(proof.band)
-    && Number.isFinite(proof.expiresAtMs) && proof.expiresAtMs > nowMs
+    && Number.isSafeInteger(proof.expiresAtMs) && proof.expiresAtMs > nowMs
     ? proof.band : 'unknown';
 }
 /**
@@ -124,7 +124,7 @@ function trustedGuardian(uid: string, proof: GuardianProof | null, cap: Capabili
   return Boolean(proof && proof.issuer === 'trusted_server' && proof.childUid === uid
     && typeof proof.guardianUid === 'string' && proof.guardianUid.trim().length > 0
     && proof.guardianUid !== uid && proof.active === true
-    && Number.isFinite(proof.expiresAtMs) && proof.expiresAtMs > nowMs
+    && Number.isSafeInteger(proof.expiresAtMs) && proof.expiresAtMs > nowMs
     && typeof proof.consentVersion === 'string' && proof.consentVersion.trim().length > 0
     && Array.isArray(proof.approvedCapabilities) && proof.approvedCapabilities.includes(cap));
 }
@@ -180,7 +180,7 @@ export function decideCapability(input: {
         // grant is later replaced by a new consent epoch for the same adult.
         || typeof action.consentVersion !== 'string'
         || action.consentVersion !== guardian?.consentVersion
-        || !Number.isFinite(action.expiresAtMs) || action.expiresAtMs <= nowMs)
+        || !Number.isSafeInteger(action.expiresAtMs) || action.expiresAtMs <= nowMs)
         return DENIED('requires_guardian_action');
     }
     if (capability === 'precise_location') return DENIED('age_restricted');
