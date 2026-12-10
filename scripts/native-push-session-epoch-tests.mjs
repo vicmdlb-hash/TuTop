@@ -160,6 +160,16 @@ assert.deepEqual(normalizePushTokenIdentity(
 for (const badToken of [null, {}, [], false, 7, '', 'short', 'x'.repeat(4097)]) {
   assert.throws(() => normalizePushTokenIdentity(badToken, 'android'), /INVALID_PUSH_TOKEN/);
 }
+// Reject embedded whitespace, control and invisible directional characters
+// before token hashing or document registration/unregistration.
+for (const codePoint of [10, 0, 32, 127, 8203, 8238, 8294, 133]) {
+  const malformed = 'a'.repeat(20) + String.fromCharCode(codePoint) + 'b'.repeat(20);
+  assert.throws(() => normalizePushTokenIdentity(malformed, 'android'), /INVALID_PUSH_TOKEN/);
+}
+for (const valid of ['  synthetic-fcm-token-abcdefghijklmnopqrstuvwxyz  ',
+  'synthetic:APA91b_abcdefghijklmnopqrstuvwxyz', 'x'.repeat(20), 'x'.repeat(4096)]) {
+  assert.equal(normalizePushTokenIdentity(valid, 'android').token, valid.trim());
+}
 for (const badPlatform of ['android/../admin', 'Android', 'bluetooth', 1, {}, null, '']) {
   assert.throws(() => normalizePushTokenIdentity(syntheticRecord.token, badPlatform),
     /INVALID_PUSH_PLATFORM/);
