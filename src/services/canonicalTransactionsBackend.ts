@@ -1,4 +1,4 @@
-import { bothDeliveryConfirmations, canActOnTransaction, transactionStatusForAction } from '../lib/marketplaceCore';
+import { bothDeliveryConfirmations, canActOnTransaction, canRecoverDeliveryConfirmation, confirmationAbsent, transactionStatusForAction } from '../lib/marketplaceCore';
 import type { MarketplaceTransaction, Offer, TransactionOutcomeCode } from '../types';
 import { FirebaseRestClient } from './firebaseRest';
 import { nationalSchemaEnabled } from './nationalBackend';
@@ -53,7 +53,7 @@ async function assertActiveCanonicalListing(client: FirebaseRestClient, offer: O
 function assertCancelable(transaction: MarketplaceTransaction, actor: string) {
   if (actor !== transaction.buyer_id && actor !== transaction.seller_id) throw new Error('PARTICIPANT_REQUIRED');
   if (!['reserved', 'meetup_scheduled'].includes(transaction.status)) throw new Error('TRANSACTION_NOT_CANCELLABLE');
-  if (transaction.buyer_confirmed_at || transaction.seller_confirmed_at) throw new Error('CONFIRMED_TRANSACTION_NOT_CANCELLABLE');
+  if (!confirmationAbsent(transaction.buyer_confirmed_at) || !confirmationAbsent(transaction.seller_confirmed_at)) throw new Error('CONFIRMED_TRANSACTION_NOT_CANCELLABLE');
 }
 
 async function terminalTransactionWrites(client: FirebaseRestClient, transaction: MarketplaceTransaction, patch: Record<string, unknown>) {
@@ -141,7 +141,7 @@ function actorConfirmationField(transaction: MarketplaceTransaction, actor: stri
 
 async function commitDeliveryConfirmation(client: FirebaseRestClient, transaction: MarketplaceTransaction, actor: string) {
   const field = actorConfirmationField(transaction, actor);
-  if (transaction.status === 'completed' && transaction[field]) return transaction;
+  if (transaction.status === 'completed' && canRecoverDeliveryConfirmation(transaction, actor)) return transaction;
   if (!canActOnTransaction(transaction, actor, 'confirm_delivery')) throw new Error('TRANSACTION_ACTION_DENIED');
 
   const at = nowIso();
@@ -289,8 +289,7 @@ export const canonicalTransactionsBackend = {
       } catch {
         throw error;
       }
-      const field = actorConfirmationField(refreshed, actor);
-      if (refreshed[field]) return refreshed;
+      if (canRecoverDeliveryConfirmation(refreshed, actor)) return refreshed;
       if (!canActOnTransaction(refreshed, actor, 'confirm_delivery')) throw error;
       return commitDeliveryConfirmation(client, refreshed, actor);
     }

@@ -34,7 +34,7 @@ function reservationDeadlineElapsed(expiresAt: unknown, now: Date): boolean {
   return Number.isSafeInteger(nowMs) && nowMs > 0 && expiry !== null && expiry <= nowMs;
 }
 
-function confirmationAbsent(value: unknown) {
+export function confirmationAbsent(value: unknown) {
   return value === undefined || value === null;
 }
 
@@ -48,8 +48,8 @@ export function canActOnTransaction(
   if (!participant) return false;
   if (action === 'schedule_meetup') {
     return ['reserved', 'meetup_scheduled'].includes(transaction.status)
-      && !transaction.buyer_confirmed_at
-      && !transaction.seller_confirmed_at;
+      && confirmationAbsent(transaction.buyer_confirmed_at)
+      && confirmationAbsent(transaction.seller_confirmed_at);
   }
   if (action === 'confirm_delivery') {
     if (transaction.status !== 'meetup_scheduled') return false;
@@ -81,6 +81,20 @@ export function transactionStatusForAction(
     return confirmationAbsent(other) ? 'meetup_scheduled' : 'completed';
   }
   return null;
+}
+
+// A retry may return canonical success only from a valid confirmation witness.
+export function canRecoverDeliveryConfirmation(
+  transaction: Pick<MarketplaceTransaction, 'buyer_id' | 'seller_id' | 'status' | 'buyer_confirmed_at' | 'seller_confirmed_at'>,
+  actorUid: string,
+  now = new Date(),
+): boolean {
+  if (actorUid !== transaction.buyer_id && actorUid !== transaction.seller_id) return false;
+  const own = actorUid === transaction.buyer_id ? transaction.buyer_confirmed_at : transaction.seller_confirmed_at;
+  const other = actorUid === transaction.buyer_id ? transaction.seller_confirmed_at : transaction.buyer_confirmed_at;
+  if (!reservationDeadlineElapsed(own, now)) return false;
+  if (transaction.status === 'completed') return reservationDeadlineElapsed(other, now);
+  return transaction.status === 'meetup_scheduled' && confirmationAbsent(other);
 }
 
 export function reservationExpiry(minutes: 30 | 120 | 1440, now = new Date()) {

@@ -74,6 +74,22 @@ for (const [actor, otherField] of [['b', 'seller_confirmed_at'], ['s', 'buyer_co
 assert.equal(core.bothDeliveryConfirmations(validConfirmation, '2026-12-10T17:00:00-06:00', deliveryClock), true);
 assert.equal(core.transactionStatusForAction(deliveryTx, 'outsider', 'confirm_delivery', deliveryClock), null);
 
+// Idempotent success requires valid canonical evidence, not merely truthiness.
+for (const [actor, ownField, otherField] of [['b', 'buyer_confirmed_at', 'seller_confirmed_at'], ['s', 'seller_confirmed_at', 'buyer_confirmed_at']]) {
+  for (const invalid of ['yes', '2026-02-31T10:00:00Z', '2026-12-10T23:00:01Z', '2026-12-10T17:00:00', '', true, false, 0]) {
+    assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: invalid }, actor, deliveryClock), false);
+    assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation, [otherField]: invalid }, actor, deliveryClock), false);
+    assert.equal(core.canActOnTransaction({ ...deliveryTx, [ownField]: invalid }, actor, 'schedule_meetup', deliveryClock), false);
+  }
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: validConfirmation }, actor, deliveryClock), true);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: validConfirmation, [otherField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation, [otherField]: validConfirmation }, actor, deliveryClock), true);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'disputed', [ownField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canActOnTransaction({ ...deliveryTx, [ownField]: null }, actor, 'schedule_meetup', deliveryClock), true);
+}
+assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, buyer_confirmed_at: validConfirmation }, 'outsider', deliveryClock), false);
+
 assert.equal(core.normalizeSearchText('iPhone13 CELULAR'), 'iphone 13 telefono');
 assert.equal(core.marketplacePolicyCheck('Vendo una pistola').allowed, false);
 assert.deepEqual(core.suspiciousMessageSignals('Pásame el código OTP por WhatsApp').sort(), ['move_off_platform', 'otp_request']);
