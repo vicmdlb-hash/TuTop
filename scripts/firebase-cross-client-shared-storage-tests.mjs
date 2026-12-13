@@ -207,3 +207,26 @@ console.log('PASS Firebase REST errors expose only safe diagnostics and HTTP sta
 
 console.log('PASS malformed Firestore REST persisted sessions rejected before network (synthetic)');
 console.log('PASS 7 synthetic cross-client shared-session scenarios using actual FirebaseRestClient/lifecycle/bridge; no Firebase traffic');
+
+// R223: auth_status is part of the five-document atomic signup. A string
+// instead of a Firestore timestamp denies the entire commit; preserve Rules.
+{
+  const client = makeHarness().client();
+  const at = '2026-12-13T02:12:20.000Z';
+  const fields = client.encodeDocumentForWrite('auth_status/A', {
+    uid: 'A', email_verified: false, auth_mode: 'email_password_verified_beta',
+    last_client_code: 'EMAIL_VERIFICATION_PENDING', last_seen_at: at,
+  }).fields;
+  assert.equal(fields.last_seen_at.timestampValue, at);
+  assert.equal(Object.hasOwn(fields.last_seen_at, 'stringValue'), false);
+  for (const invalid of ['2026-02-31T00:00:00.000Z', 'not-a-date']) {
+    const v = client.encodeDocumentForWrite('auth_status/A', { last_seen_at: invalid }).fields.last_seen_at;
+    assert.equal(v.stringValue, invalid);
+    assert.equal(Object.hasOwn(v, 'timestampValue'), false);
+  }
+  const other = client.encodeDocumentForWrite('users/A', { created_at: at, updated_at: at, nombre: at }).fields;
+  assert.equal(other.created_at.timestampValue, at);
+  assert.equal(other.updated_at.timestampValue, at);
+  assert.equal(other.nombre.stringValue, at);
+}
+console.log('PASS auth_status last_seen_at REST wire timestamp and invalid-date regressions');

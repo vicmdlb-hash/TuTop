@@ -31,6 +31,7 @@ const TIMESTAMP_FIELDS = new Set([
   'suspended_until', 'expires_at', 'last_message_at', 'confirmed_at', 'reviewed_at',
   'reservation_expires_at', 'meetup_at', 'buyer_confirmed_at', 'seller_confirmed_at',
   'needed_by', 'retention_delete_after', 'verified_at', 'read_at', 'outcome_recorded_at',
+  'last_seen_at',
 ]);
 
 function encodePath(path: string) {

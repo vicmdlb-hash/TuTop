@@ -52,6 +52,7 @@ test('auth_status denies cross-account, anonymous, malformed and delete operatio
   await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('other')));
   await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('owner',{unexpected:true})));
   await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('owner',{auth_mode:'unsupported'})));
+  await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('owner',{last_seen_at:at.toDate().toISOString()}))); // ISO string is not a Firestore timestamp
   await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('owner',{last_seen_at:Timestamp.fromMillis(at.toMillis()-60*60*1000)})));
   await assertFails(setDoc(doc(owner,'auth_status/owner'),payload('owner',{last_seen_at:Timestamp.fromMillis(at.toMillis()+60*60*1000)})));
   await assertSucceeds(setDoc(doc(noClaim,'auth_status/no-claim'),payload('no-claim')));
