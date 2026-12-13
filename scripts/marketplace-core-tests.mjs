@@ -35,6 +35,61 @@ assert.equal(core.transactionStatusForAction({ ...reserved, status: 'meetup_sche
 assert.equal(core.transactionStatusForAction({ ...reserved, status: 'meetup_scheduled', seller_confirmed_at: past }, 'b', 'confirm_delivery'), 'completed');
 assert.equal(core.canActOnTransaction({ ...reserved, status: 'completed' }, 'b', 'dispute'), false);
 
+// Malformed dates must never change a reserved transaction to expired.
+const expiryClock = new Date('2026-12-10T23:00:00Z');
+const expiryTx = { buyer_id: 'b', seller_id: 's', status: 'reserved' };
+for (const expiresAt of ['2026-02-31T10:00:00Z', '2026-11-31T10:00:00Z', '2026-09-05T24:00:00Z', '2026-09-05T17:00:00', '2026-09-05', undefined, null]) {
+  assert.equal(core.canActOnTransaction({ ...expiryTx, reservation_expires_at: expiresAt }, 's', 'expire', expiryClock), false);
+  assert.equal(core.transactionStatusAfterReservation('reserved', expiresAt, expiryClock), 'reserved');
+}
+for (const [expiresAt, elapsed] of [['2026-12-10T22:59:59Z', true], ['2026-12-10T23:00:00Z', true], ['2026-12-10T23:00:01Z', false], ['2026-12-10T17:00:00-06:00', true]]) {
+  assert.equal(core.canActOnTransaction({ ...expiryTx, reservation_expires_at: expiresAt }, 's', 'expire', expiryClock), elapsed);
+  assert.equal(core.transactionStatusAfterReservation('reserved', expiresAt, expiryClock), elapsed ? 'expired' : 'reserved');
+}
+for (const clock of [new Date(NaN), new Date(0), null]) {
+  assert.equal(core.canActOnTransaction({ ...expiryTx, reservation_expires_at: '2026-12-10T22:59:59Z' }, 's', 'expire', clock), false);
+  assert.equal(core.transactionStatusAfterReservation('reserved', '2026-12-10T22:59:59Z', clock), 'reserved');
+}
+assert.equal(core.canActOnTransaction({ ...expiryTx, reservation_expires_at: '2026-12-10T22:59:59Z' }, 'b', 'expire', expiryClock), false);
+assert.equal(core.transactionStatusAfterReservation('completed', '2026-12-10T22:59:59Z', expiryClock), 'completed');
+
+// A truthy value is not trusted proof of delivery.
+const deliveryClock = new Date('2026-12-10T23:00:00Z');
+const deliveryTx = { buyer_id: 'b', seller_id: 's', status: 'meetup_scheduled' };
+const validConfirmation = '2026-12-10T22:59:59Z';
+for (const invalid of ['yes', '2026-02-31T10:00:00Z', '2026-12-10T23:00:01Z', '2026-12-10T17:00:00', '', true]) {
+  for (const [actor, otherField] of [['b', 'seller_confirmed_at'], ['s', 'buyer_confirmed_at']]) {
+    const transaction = { ...deliveryTx, [otherField]: invalid };
+    assert.equal(core.canActOnTransaction(transaction, actor, 'confirm_delivery', deliveryClock), false);
+    assert.equal(core.transactionStatusForAction(transaction, actor, 'confirm_delivery', deliveryClock), null);
+  }
+  assert.equal(core.bothDeliveryConfirmations(validConfirmation, invalid, deliveryClock), false);
+}
+for (const [actor, otherField] of [['b', 'seller_confirmed_at'], ['s', 'buyer_confirmed_at']]) {
+  assert.equal(core.canActOnTransaction(deliveryTx, actor, 'confirm_delivery', deliveryClock), true);
+  assert.equal(core.transactionStatusForAction(deliveryTx, actor, 'confirm_delivery', deliveryClock), 'meetup_scheduled');
+  assert.equal(core.canActOnTransaction({ ...deliveryTx, [otherField]: validConfirmation }, actor, 'confirm_delivery', deliveryClock), true);
+  assert.equal(core.transactionStatusForAction({ ...deliveryTx, [otherField]: validConfirmation }, actor, 'confirm_delivery', deliveryClock), 'completed');
+}
+assert.equal(core.bothDeliveryConfirmations(validConfirmation, '2026-12-10T17:00:00-06:00', deliveryClock), true);
+assert.equal(core.transactionStatusForAction(deliveryTx, 'outsider', 'confirm_delivery', deliveryClock), null);
+
+// Idempotent success requires valid canonical evidence, not merely truthiness.
+for (const [actor, ownField, otherField] of [['b', 'buyer_confirmed_at', 'seller_confirmed_at'], ['s', 'seller_confirmed_at', 'buyer_confirmed_at']]) {
+  for (const invalid of ['yes', '2026-02-31T10:00:00Z', '2026-12-10T23:00:01Z', '2026-12-10T17:00:00', '', true, false, 0]) {
+    assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: invalid }, actor, deliveryClock), false);
+    assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation, [otherField]: invalid }, actor, deliveryClock), false);
+    assert.equal(core.canActOnTransaction({ ...deliveryTx, [ownField]: invalid }, actor, 'schedule_meetup', deliveryClock), false);
+  }
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: validConfirmation }, actor, deliveryClock), true);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, [ownField]: validConfirmation, [otherField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation, [otherField]: validConfirmation }, actor, deliveryClock), true);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'completed', [ownField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, status: 'disputed', [ownField]: validConfirmation }, actor, deliveryClock), false);
+  assert.equal(core.canActOnTransaction({ ...deliveryTx, [ownField]: null }, actor, 'schedule_meetup', deliveryClock), true);
+}
+assert.equal(core.canRecoverDeliveryConfirmation({ ...deliveryTx, buyer_confirmed_at: validConfirmation }, 'outsider', deliveryClock), false);
+
 assert.equal(core.normalizeSearchText('iPhone13 CELULAR'), 'iphone 13 telefono');
 assert.equal(core.marketplacePolicyCheck('Vendo una pistola').allowed, false);
 assert.deepEqual(core.suspiciousMessageSignals('Pásame el código OTP por WhatsApp').sort(), ['move_off_platform', 'otp_request']);

@@ -9,7 +9,10 @@ const versionMatch = expectedVersionName.match(/^0\.9\.(1|2)-beta\.(\d+)$/);
 if (!versionMatch) stop(`versionName inesperado: ${expectedVersionName}`);
 const minor = Number(versionMatch[1]);
 const defaultCode = minor === 1 ? 90100 : 90200;
-const versionCode = Number(process.env.TUTOP_ANDROID_VERSION_CODE || defaultCode);
+// An explicit override must be canonical decimal, not Number() coercion.
+const rawCode = process.env.TUTOP_ANDROID_VERSION_CODE ?? String(defaultCode);
+if (!/^\d{5}$/.test(rawCode)) stop('versionCode debe ser un entero decimal de cinco dígitos.');
+const versionCode = Number(rawCode);
 const minCode = minor === 1 ? 90100 : 90200;
 const maxCode = minor === 1 ? 90199 : 90299;
 if (!Number.isInteger(versionCode) || versionCode < minCode || versionCode > maxCode) stop(`versionCode fuera del rango 0.9.${minor} beta: ${versionCode}`);
