@@ -1,0 +1,232 @@
+name: TuTop R221 isolated beta synthetic Auth proof
+on:
+  push:
+    branches: [qa/tutop-beta-auth-r221]
+    paths: ['.github/workflows/tutop-beta-auth-r221.yml']
+permissions:
+  contents: read
+concurrency:
+  group: tutop-r221-synthetic-auth-once
+  cancel-in-progress: false
+jobs:
+  proof:
+    if: github.repository == 'vicmdlb-hash/TuTop' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      TUTOP_FIREBASE_PROJECT_ID: tutop-beta-vicmdlb-1356585881
+      TUTOP_AUTH_SYNTHETIC_ACK: R221_SINGLE_SYNTHETIC_ACCOUNT_ONLY
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact parent and one-file guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = '2d640112967039853fc17f546e98e7ec0c51d6b0'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/tutop-beta-auth-r221.yml'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Single synthetic Auth client proof, exact beta rules, no deploy
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          TUTOP_FIREBASE_OAUTH_CLIENT_ID: ${{ secrets.TUTOP_FIREBASE_OAUTH_CLIENT_ID }}
+          TUTOP_FIREBASE_OAUTH_CLIENT_SECRET: ${{ secrets.TUTOP_FIREBASE_OAUTH_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -f .tutop-staging-web-config.json .tutop-staging-google-services.json .tutop-r221-proof.mjs' EXIT
+          node scripts/read-existing-staging-build-config.mjs
+          cat > .tutop-r221-proof.mjs <<'TUTOP_R221_JS'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { randomUUID, randomBytes, createHash } from 'node:crypto';
+          import { registerHooks, stripTypeScriptTypes } from 'node:module';
+          import { fileURLToPath } from 'node:url';
+          import { firebaseCiAccessToken } from './scripts/firebase-ci-auth.mjs';
+          
+          const PROJECT='tutop-beta-vicmdlb-1356585881';
+          const HASH='90d22246ce152736538db4eaffa774e307dd861224b6f08d5ef7f29ef9179e52';
+          const ROOT='projects/'+PROJECT;
+          const releaseName=ROOT+'/releases/cloud.firestore';
+          if(process.env.GITHUB_REPOSITORY!=='vicmdlb-hash/TuTop' ||
+             process.env.GITHUB_REF_NAME!=='qa/tutop-beta-auth-r221' ||
+             process.env.TUTOP_FIREBASE_PROJECT_ID!==PROJECT ||
+             process.env.TUTOP_AUTH_SYNTHETIC_ACK!=='R221_SINGLE_SYNTHETIC_ACCOUNT_ONLY' ||
+             process.env.GITHUB_RUN_ATTEMPT!=='1') throw Error('SCOPE_GUARD');
+          const config=JSON.parse(fs.readFileSync('.tutop-staging-web-config.json','utf8'));
+          if(config.projectId!==PROJECT||!config.apiKey||!config.appId) throw Error('CONFIG_GUARD');
+          const originalFetch=globalThis.fetch.bind(globalThis);
+          const oauth=await firebaseCiAccessToken();
+          const email='tutop-qa-'+randomUUID()+'@example.invalid';
+          const password='Qa!'+randomBytes(24).toString('hex');
+          const googleAuth='https://identitytoolkit.googleapis.com/v1/'+ROOT;
+          const db='https://firestore.googleapis.com/v1/'+ROOT+'/databases/(default)/documents/';
+          let uid='', signupToken='', created=false, signupAttempted=false, stage='PREFLIGHT', cleanupErrors=0, suppressedMail=0;
+          const results={signup:false,bootstrapFive:false,loginPending:false,verificationLink:false,loginVerified:false,logout:false};
+          function must(c,code){if(!c)throw Error(code)}
+          async function admin(url,method='GET',body,allow404=false){
+           const res=await originalFetch(url,{method,headers:{Authorization:'Bearer '+oauth,'Content-Type':'application/json','X-Goog-User-Project':PROJECT},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(15000)});
+           if(allow404&&res.status===404)return null;
+           if(!res.ok)throw Error('ADMIN_HTTP_'+res.status);
+           return res.json();
+          }
+          async function exactRules(){
+           const url='https://firebaserules.googleapis.com/v1/';
+           const a=await admin(url+releaseName);
+           must(a.name===releaseName&&typeof a.rulesetName==='string'&&a.rulesetName.startsWith(ROOT+'/rulesets/'),'RELEASE_IDENTITY');
+           const rules=await admin(url+a.rulesetName);
+           const files=rules?.source?.files;
+           must(rules.name===a.rulesetName&&Array.isArray(files)&&files.length===1&&typeof files[0].content==='string','RULES_SOURCE');
+           must(createHash('sha256').update(files[0].content.replace(/\r\n/g,'\n')).digest('hex')===HASH,'RULES_HASH');
+           const b=await admin(url+releaseName);
+           must(b.rulesetName===a.rulesetName,'RULES_CHANGED');
+           return a.rulesetName;
+          }
+          const storage=new Map();
+          Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+           getItem:k=>storage.get(String(k))??null,setItem:(k,v)=>storage.set(String(k),String(v)),
+           removeItem:k=>storage.delete(String(k)),clear:()=>storage.clear()
+          }});
+          const env={VITE_FIREBASE_API_KEY:config.apiKey,VITE_FIREBASE_PROJECT_ID:PROJECT,VITE_FIREBASE_AUTH_DOMAIN:config.authDomain||'',VITE_FIREBASE_APP_ID:config.appId,VITE_FIREBASE_STORAGE_BUCKET:config.storageBucket||'',VITE_TUTOP_SCHEMA_V2:'true',VITE_TUTOP_ENVIRONMENT:'staging',VITE_TUTOP_APP_VERSION:'0.9.2-beta.0'};
+          const srcRoot=path.resolve('src')+path.sep;
+          registerHooks({
+           resolve(spec,ctx,next){
+            try{return next(spec,ctx)}catch(err){
+             if(!/^\.\.?\//.test(spec)||path.extname(spec))throw err;
+             for(const ext of ['.ts','.tsx','.js','.mjs']){try{return next(spec+ext,ctx)}catch{}}
+             throw err;
+            }
+           },
+           load(url,ctx,next){
+            if(url.startsWith('file:')){
+             const p=fileURLToPath(url);
+             if(p.startsWith(srcRoot)&&p.endsWith('.ts')){
+              const s=stripTypeScriptTypes(fs.readFileSync(p,'utf8'));
+              return {format:'module',source:'import.meta.env='+JSON.stringify(env)+';\n'+s,shortCircuit:true};
+             }
+            }
+            return next(url,ctx);
+           }
+          });
+          globalThis.fetch=async (input,init={})=>{
+           const u=new URL(typeof input==='string'?input:input.url||String(input));
+           if(u.hostname==='identitytoolkit.googleapis.com'){
+            const endpoint=u.pathname;
+            must(u.searchParams.get('key')===config.apiKey,'CLIENT_KEY_MISMATCH');
+            const body=JSON.parse(String(init.body||'{}'));
+            if(endpoint.endsWith('/accounts:sendOobCode')){
+             must(body.requestType==='VERIFY_EMAIL'&&body.idToken===signupToken,'MAIL_SCOPE');
+             suppressedMail++;
+             return new Response(JSON.stringify({error:{message:'SYNTHETIC_NO_EXTERNAL_MAIL'}}),{status:503});
+            }
+            if(endpoint.endsWith('/accounts:signUp')){
+             must(!signupAttempted&&body.email===email&&body.password===password,'SIGNUP_SCOPE');
+             signupAttempted=true;
+             const res=await originalFetch(input,init);
+             if(res.ok){
+              const d=await res.clone().json();
+              must(typeof d.localId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(d.localId)&&typeof d.idToken==='string','SIGNUP_RESPONSE');
+              uid=d.localId; signupToken=d.idToken; created=true;
+             }
+             return res;
+            }
+            if(endpoint.endsWith('/accounts:signInWithPassword'))must(body.email===email&&body.password===password,'LOGIN_SCOPE');
+            else if(endpoint.endsWith('/accounts:delete'))must(created&&body.idToken===signupToken,'ROLLBACK_SCOPE');
+            else if(!endpoint.endsWith('/accounts:lookup')&&!endpoint.endsWith('/accounts:update'))throw Error('AUTH_ENDPOINT_BLOCKED');
+           }else if(u.hostname==='securetoken.googleapis.com'){
+            must(u.searchParams.get('key')===config.apiKey,'REFRESH_KEY');
+           }else if(u.hostname==='firestore.googleapis.com'){
+            must(u.pathname.startsWith('/v1/'+ROOT+'/databases/(default)/documents'),'FIRESTORE_PROJECT');
+            // Actual source may only touch the exact five records of the newly created UID.
+            must(created,'NO_FIRESTORE_BEFORE_SIGNUP');
+            const allowed=['users/'+uid,'user_private/'+uid,'wallets/'+uid,'wallet_transactions/welcome-'+uid,'auth_status/'+uid];
+            const suffix=u.pathname.split('/documents/')[1]||'';
+            if(u.pathname.endsWith('/documents:commit')){
+             const writes=JSON.parse(String(init.body||'{}')).writes;
+             must(Array.isArray(writes)&&writes.length===5&&writes.every(w=>w.currentDocument?.exists===false&&allowed.some(a=>w.update?.name===ROOT+'/databases/(default)/documents/'+a))&&new Set(writes.map(w=>w.update.name)).size===5,'COMMIT_SCOPE');
+            }else must(allowed.includes(suffix)&&['GET','PATCH'].includes(init.method||'GET'),'DOCUMENT_SCOPE');
+           }else throw Error('NETWORK_SCOPE_BLOCKED');
+           return originalFetch(input,init);
+          };
+          let auth;
+          try{
+           const before=await exactRules();
+           const prior=await admin(googleAuth+'/accounts:lookup','POST',{email:[email]});
+           must(!prior.users?.length,'SYNTHETIC_EMAIL_COLLISION');
+           const [{verifiedEmailBetaAuth},{FirebaseRestClient}]=await Promise.all([import('./src/services/verifiedEmailBetaAuth.ts'),import('./src/services/firebaseRest.ts')]);
+           auth=verifiedEmailBetaAuth;
+           stage='REGISTER_CLIENT';
+           const registered=await auth.register(email,password,{nombre:'TuTop QA sintetica',facultad:'Campus Ribereña',institution_id:'uatx',institution_name:'Universidad Autónoma de Tlaxcala',campus_id:'uatx-riberena',campus_name:'Campus Ribereña'});
+           must(created&&registered.uid===uid&&registered.emailVerified===false&&registered.verificationEmailSent===false&&suppressedMail===1,'REGISTER_WITNESS');
+           results.signup=true;
+           stage='FIVE_DOC_READBACK';
+           const c=new FirebaseRestClient(config);
+           const paths=['users/'+uid,'user_private/'+uid,'wallets/'+uid,'wallet_transactions/welcome-'+uid,'auth_status/'+uid];
+           const docs=await Promise.all(paths.map(p=>c.getDocument(p)));
+           must(docs.every(Boolean)&&docs[0].data.uid===uid&&docs[1].data.uid===uid&&docs[1].data.institutional_email===email&&docs[2].data.owner_uid===uid&&docs[2].data.balance===10&&docs[3].data.user_id===uid&&docs[4].data.uid===uid&&docs[4].data.email_verified===false,'FIVE_DOC_WITNESS');
+           results.bootstrapFive=true;
+           stage='LOGOUT_LOGIN_PENDING';
+           auth.signOut();
+           must(auth.readLocalStatus()===null,'LOGOUT_WITNESS');
+           const pending=await auth.login(email,password);
+           must(pending.uid===uid&&pending.emailVerified===false,'PENDING_LOGIN_WITNESS');
+           results.loginPending=true;
+           stage='SYNTHETIC_VERIFICATION_LINK';
+           // Privileged returnOobLink generates a link for this synthetic account ONLY;
+           // no mail is sent, no real person's verification is performed.
+           const link=await admin(googleAuth+'/accounts:sendOobCode','POST',{requestType:'VERIFY_EMAIL',email,returnOobLink:true});
+           must(typeof link.oobLink==='string','SYNTHETIC_LINK_MISSING');
+           const verified=await auth.applyVerificationLink(link.oobLink);
+           must(verified.uid===uid&&verified.emailVerified===true,'VERIFICATION_WITNESS');
+           results.verificationLink=true;
+           stage='VERIFIED_LOGIN';
+           auth.signOut();
+           const signed=await auth.login(email,password);
+           must(signed.uid===uid&&signed.emailVerified===true,'VERIFIED_LOGIN_WITNESS');
+           results.loginVerified=true;
+           auth.signOut();must(auth.readLocalStatus()===null,'FINAL_LOGOUT_WITNESS');results.logout=true;
+           stage='FINAL_RULES_RECHECK';must(await exactRules()===before,'CONCURRENT_RULES_CHANGE');
+           stage='COMPLETE';
+          }catch(e){
+           // Do not log error descriptions, credentials, links, email or raw responses.
+           const m=String(e?.message||'');
+           console.log(JSON.stringify({stage,error_code:/^[A-Z][A-Z0-9_]{1,90}$/.test(m)?m:'REDACTED_FAILURE',results}));
+           process.exitCode=1;
+          }finally{
+           try{auth?.signOut()}catch{}
+           if(created){
+            try{
+             const lookup=await admin(googleAuth+'/accounts:lookup','POST',{localId:[uid]});
+             must((lookup.users||[]).every(u=>u.localId===uid&&u.email===email),'CLEANUP_IDENTITY_MISMATCH');
+             const paths=[['users/'+uid,'uid'],['user_private/'+uid,'uid'],['wallets/'+uid,'owner_uid'],['wallet_transactions/welcome-'+uid,'user_id'],['auth_status/'+uid,'uid']];
+             for(const [p,field] of paths){
+              try{
+               const doc=await admin(db+p,'GET',undefined,true);
+               if(doc){
+                must(doc.name===ROOT+'/databases/(default)/documents/'+p&&doc.fields?.[field]?.stringValue===uid&&typeof doc.updateTime==='string','CLEANUP_DOC_MISMATCH');
+                if(p.startsWith('user_private/'))must(doc.fields?.institutional_email?.stringValue===email,'CLEANUP_PRIVATE_EMAIL');
+                await admin(db+p+'?currentDocument.updateTime='+encodeURIComponent(doc.updateTime),'DELETE');
+                must(await admin(db+p,'GET',undefined,true)===null,'CLEANUP_READBACK');
+               }
+              }catch{cleanupErrors++}
+             }
+             if(!cleanupErrors&&lookup.users?.length){
+              await admin(googleAuth+'/accounts:batchDelete','POST',{localIds:[uid],force:true});
+              const remaining=await admin(googleAuth+'/accounts:lookup','POST',{localId:[uid]});
+              must(!remaining.users?.length,'AUTH_CLEANUP_READBACK');
+             }
+            }catch{cleanupErrors++}
+           }else if(signupAttempted){
+            // A timeout may leave an unknown account. Never delete an unproven identity.
+            try{const check=await admin(googleAuth+'/accounts:lookup','POST',{email:[email]});if(check.users?.length)cleanupErrors++}catch{cleanupErrors++}
+           }
+           console.log(JSON.stringify({stage,results,synthetic_only:true,external_email_sent:false,signup_attempted:signupAttempted,created,cleanup_errors:cleanupErrors,physical_android_proof:false}));
+           if(cleanupErrors)process.exitCode=1;
+          }
+          TUTOP_R221_JS
+          node --check .tutop-r221-proof.mjs
+          node --experimental-strip-types .tutop-r221-proof.mjs
